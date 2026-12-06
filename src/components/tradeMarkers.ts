@@ -34,7 +34,7 @@ export function exitMarkersForWindow(
       position: 'inBar',
       color: win ? BULL : BEAR,
       shape: 'circle',
-      size: 1,
+      size: 2,
     });
   }
   return markers;

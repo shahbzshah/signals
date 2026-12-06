@@ -282,6 +282,28 @@ export function ChartWorkspace({
       : current.bars - 1;
   }, []);
 
+  // Widen the price axis just enough to show a whole trade plan (SL..TP).
+  // Price lines do not affect auto-scale, so without this the stop can sit
+  // below the visible range even when the entry bar is centred. Setting a
+  // manual range pauses auto-scale; it resumes when replay plays, the
+  // operator pans, or a new analysis loads (see those call sites).
+  const fitPriceToTrade = useCallback((stopLoss: number, takeProfit: number) => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const scale = chart.priceScale('right', 0);
+    const range = scale.getVisibleRange();
+    const pad = Math.max((takeProfit - stopLoss) * 0.2, 1);
+    const low = Math.min(range?.from ?? stopLoss, stopLoss) - pad;
+    const high = Math.max(range?.to ?? takeProfit, takeProfit) + pad;
+    if (Number.isFinite(low) && Number.isFinite(high) && high > low) {
+      scale.setVisibleRange({ from: low, to: high });
+    }
+  }, []);
+
+  const resumeAutoScale = useCallback(() => {
+    chartRef.current?.priceScale('right', 0).setAutoScale(true);
+  }, []);
+
   const updatePlayhead = useCallback(() => {
     const chart = chartRef.current;
     const playhead = playheadRef.current;
@@ -390,7 +412,7 @@ export function ChartWorkspace({
   );
 
   const centerOnBar = useCallback(
-    (barIndex: number, smooth: boolean) => {
+    (barIndex: number, smooth: boolean, onDone?: () => void) => {
       const chart = chartRef.current;
       const current = dataRef.current;
       if (!chart || !current) return;
@@ -417,6 +439,7 @@ export function ChartWorkspace({
         internalRef.current = true;
         chart.timeScale().setVisibleLogicalRange({ from, to });
         internalRef.current = false;
+        onDone?.();
         return;
       }
 
@@ -424,7 +447,10 @@ export function ChartWorkspace({
         cancelAnimationFrame(focusAnimationRef.current);
       }
       const startRange = chart.timeScale().getVisibleLogicalRange();
-      if (!startRange) return;
+      if (!startRange) {
+        onDone?.();
+        return;
+      }
       const startedAt = performance.now();
       const duration = 180;
       internalRef.current = true;
@@ -444,6 +470,7 @@ export function ChartWorkspace({
         } else {
           focusAnimationRef.current = null;
           internalRef.current = false;
+          onDone?.();
         }
       };
 
@@ -752,6 +779,9 @@ export function ChartWorkspace({
 
     const handleRange = (range: LogicalRange | null) => {
       if (!range || internalRef.current) return;
+      // The operator panned or zoomed by hand: a manual price fit from an
+      // inspected trade must not pin the axis afterwards.
+      resumeAutoScale();
       updatePlayhead();
       const current = dataRef.current;
       if (!current) return;
@@ -815,11 +845,12 @@ export function ChartWorkspace({
       chartRef.current = null;
       chart.remove();
     };
-  }, [applyWindow, updateOverlayGeometry, updatePlayhead]);
+  }, [applyWindow, updateOverlayGeometry, updatePlayhead, resumeAutoScale]);
 
   // Rebuild the visible window when the dataset/timeframe/analysis changes.
   useEffect(() => {
     dataRef.current = data;
+    resumeAutoScale();
     setHoveredBar(null);
     if (focusAnimationRef.current !== null) {
       cancelAnimationFrame(focusAnimationRef.current);
@@ -842,13 +873,16 @@ export function ChartWorkspace({
     // replayCursor is intentionally read at rebuild time; cursor changes are
     // handled incrementally by the effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, replayActive, applyWindow]);
+  }, [data, replayActive, applyWindow, resumeAutoScale]);
 
   // Follow the replay cursor: append one bar at a time, or rebuild after a seek.
   useEffect(() => {
     if (!replayActive) return;
     const current = dataRef.current;
     if (!current) return;
+    // While playing, price follows the market again: a manual fit from an
+    // inspected trade must not pin the axis while new bars arrive.
+    if (replayPlaying) resumeAutoScale();
     const target = clamp(replayCursor, 0, current.bars - 1);
     const previous = lastCursorRef.current;
     if (previous < 0) return;
@@ -870,7 +904,7 @@ export function ChartWorkspace({
     updatePlayhead();
     performance.mark('diag:cursor:end');
     performance.measure('diag:cursor', 'diag:cursor:start', 'diag:cursor:end');
-  }, [replayCursor, replayActive, appendBar, applyWindow, followToEdge, updatePlayhead]);
+  }, [replayCursor, replayActive, replayPlaying, appendBar, applyWindow, followToEdge, updatePlayhead, resumeAutoScale]);
 
   useEffect(() => {
     if (!replayActive) return;
@@ -884,11 +918,23 @@ export function ChartWorkspace({
     updateMarkers(windowRef.current.start, windowRef.current.end);
   }, [replayActive, replayPlaying, replayCursor, updateMarkers]);
 
-  // Rail click / jump-to-signal focus.
+  // Rail click / jump-to-signal focus: pan to the entry bar and fit the
+  // price axis so the whole plan (SL..TP) is visible. Works in replay too —
+  // picking a row seeks the cursor there, so the trade is at the playhead.
+  // `data` is intentionally not a dep: a timeframe switch clears the fit
+  // (rebuild effect) and the lines (trade-lines effect); refocusing the
+  // old bar index in a new series would centre on the wrong candle.
   useEffect(() => {
-    if (!focusToken || focusBar === null || replayActive) return;
-    centerOnBar(focusBar, true);
-  }, [focusToken, focusBar, replayActive, centerOnBar]);
+    if (!focusToken || focusBar === null) return;
+    const signals = data.signals;
+    const index = lowerBoundSignalBar(signals, focusBar);
+    if (index >= signals.count || (signals.barIndex[index] ?? -1) !== focusBar) return;
+    const stopLoss = signals.stopLoss[index] ?? 0;
+    const takeProfit = signals.takeProfit[index] ?? 0;
+    if (!Number.isFinite(stopLoss) || !Number.isFinite(takeProfit)) return;
+    centerOnBar(focusBar, true, () => fitPriceToTrade(stopLoss, takeProfit));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusToken, focusBar, centerOnBar, fitPriceToTrade]);
 
   // Draw the focused signal's trade plan on the price chart: entry, target
   // and stop as dashed horizontal lines with labelled prices. The lines live

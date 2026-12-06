@@ -51,6 +51,7 @@ describe('exitMarkersForWindow', () => {
     expect(markers[0]?.color).toBe('#1FA971');
     expect(markers[0]?.shape).toBe('circle');
     expect(markers[0]?.position).toBe('inBar');
+    expect(markers[0]?.size).toBe(2);
     // The dot sits on the resolve bar's time (bar 14), not the signal bar.
     expect(markers[0]?.time).toBe(1_700_000_000 + 14 * 300);
     expect(markers[1]?.color).toBe('#D94B57');
