@@ -13,3 +13,5 @@
 - [ ] Alerts: browser notifications + synthesized chime
 - [ ] E2E: Playwright flows and long-task assertions
 - [ ] README and final PRD acceptance audit
+- [x] Trade plans (2026-12-06): ATR(14) entry/SL/TP per signal + WIN/LOSS/OPEN outcome tracking, replay-safe (resolveBar gating), W/L/Open tally, SL/TP in notifications
+- [x] Replay scrubber fix (2026-12-06): immediate seek, dropped the 50 ms debounce that let the play clock fight the drag

@@ -10,6 +10,7 @@ import {
   createSeriesMarkers,
   type CandlestickData,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type LineData,
@@ -22,6 +23,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AnalysisSnapshot } from '../data/protocol';
 import { lowerBoundSignalBar } from '../data/protocol';
+import { exitMarkersForWindow, hasExitAtBar } from './tradeMarkers';
 import {
   clamp,
   formatDate,
@@ -210,7 +212,12 @@ function buildExtremeDots(data: AnalysisSnapshot, start: number, end: number): E
   return { green: toData(greenMap), red: toData(redMap) };
 }
 
-function buildMarkers(data: AnalysisSnapshot, start: number, end: number): SeriesMarker<Time>[] {
+function buildMarkers(
+  data: AnalysisSnapshot,
+  start: number,
+  end: number,
+  asOfBar: number,
+): SeriesMarker<Time>[] {
   const markers: SeriesMarker<Time>[] = [];
   const signals = data.signals;
   const from = lowerBoundSignalBar(signals, start);
@@ -226,6 +233,9 @@ function buildMarkers(data: AnalysisSnapshot, start: number, end: number): Serie
       size: 1,
     });
   }
+
+  // Exit dots for trades that closed on a bar in this window.
+  markers.push(...exitMarkersForWindow(signals, data.time, start, end, asOfBar));
 
   return markers;
 }
@@ -253,6 +263,7 @@ export function ChartWorkspace({
   const focusAnimationRef = useRef<number | null>(null);
   const macdOverlayRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
+  const tradeLinesRef = useRef<IPriceLine[]>([]);
   const [hoveredBar, setHoveredBar] = useState<number | null>(null);
 
   replayRef.current = replayActive;
@@ -260,6 +271,16 @@ export function ChartWorkspace({
 
   const activeBar = replayActive ? clamp(replayCursor, 0, data.bars - 1) : data.bars - 1;
   const displayBar = clamp(hoveredBar ?? activeBar, 0, data.bars - 1);
+
+  // The bar outcomes are allowed to show up to: the playhead in replay,
+  // the last bar otherwise. Exit dots and trade status both gate on this.
+  const getAsOfBar = useCallback(() => {
+    const current = dataRef.current;
+    if (!current) return 0;
+    return replayRef.current
+      ? clamp(cursorRef.current, 0, current.bars - 1)
+      : current.bars - 1;
+  }, []);
 
   const updatePlayhead = useCallback(() => {
     const chart = chartRef.current;
@@ -304,11 +325,11 @@ export function ChartWorkspace({
       return;
     }
 
-    bundle.markers.setMarkers(buildMarkers(current, safeStart, safeEnd));
+    bundle.markers.setMarkers(buildMarkers(current, safeStart, safeEnd, getAsOfBar()));
     const dots = buildExtremeDots(current, safeStart, safeEnd);
     bundle.extremeGreen.setData(dots.green);
     bundle.extremeRed.setData(dots.red);
-  }, []);
+  }, [getAsOfBar]);
 
   const updateArrows = useCallback((start: number, end: number) => {
     const bundle = bundleRef.current;
@@ -316,8 +337,8 @@ export function ChartWorkspace({
     if (!bundle || !current) return;
     const safeStart = Math.max(0, Math.min(start, current.bars));
     const safeEnd = Math.max(safeStart, Math.min(end, current.bars));
-    bundle.markers.setMarkers(buildMarkers(current, safeStart, safeEnd));
-  }, []);
+    bundle.markers.setMarkers(buildMarkers(current, safeStart, safeEnd, getAsOfBar()));
+  }, [getAsOfBar]);
 
   const applyWindow = useCallback(
     (
@@ -515,6 +536,10 @@ export function ChartWorkspace({
       while (next < signals.count && (signals.barIndex[next] ?? 0) <= index) next += 1;
       if (next !== nextSignalRef.current) {
         nextSignalRef.current = next;
+        updateArrows(windowRef.current.start, index + 1);
+      } else if (hasExitAtBar(signals, index)) {
+        // A trade closed on this bar with no new signal firing: refresh the
+        // markers so its exit dot appears as the playhead passes it.
         updateArrows(windowRef.current.start, index + 1);
       }
 
@@ -865,6 +890,49 @@ export function ChartWorkspace({
     centerOnBar(focusBar, true);
   }, [focusToken, focusBar, replayActive, centerOnBar]);
 
+  // Draw the focused signal's trade plan on the price chart: entry, target
+  // and stop as dashed horizontal lines with labelled prices. The lines live
+  // on the candle series, so they survive window rebuilds until another
+  // signal is picked (or the analysis changes and the bar no longer exists).
+  useEffect(() => {
+    const bundle = bundleRef.current;
+    if (!bundle) return;
+    for (const line of tradeLinesRef.current) bundle.candles.removePriceLine(line);
+    tradeLinesRef.current = [];
+    if (focusBar === null) return;
+
+    const signals = data.signals;
+    const index = lowerBoundSignalBar(signals, focusBar);
+    if (index >= signals.count || (signals.barIndex[index] ?? -1) !== focusBar) return;
+    const price = signals.price[index] ?? 0;
+    const stopLoss = signals.stopLoss[index] ?? 0;
+    const takeProfit = signals.takeProfit[index] ?? 0;
+    if (!Number.isFinite(price) || !Number.isFinite(stopLoss) || !Number.isFinite(takeProfit)) {
+      return;
+    }
+    const dashed = { lineWidth: 1 as const, lineStyle: LineStyle.Dashed, axisLabelVisible: true };
+    tradeLinesRef.current = [
+      bundle.candles.createPriceLine({
+        price,
+        color: GOLD,
+        title: `Entry ${formatPrice(price)}`,
+        ...dashed,
+      }),
+      bundle.candles.createPriceLine({
+        price: takeProfit,
+        color: BULL,
+        title: `TP ${formatPrice(takeProfit)}`,
+        ...dashed,
+      }),
+      bundle.candles.createPriceLine({
+        price: stopLoss,
+        color: BEAR,
+        title: `SL ${formatPrice(stopLoss)}`,
+        ...dashed,
+      }),
+    ];
+  }, [data, focusBar]);
+
   const open = data.open[displayBar] ?? 0;
   const high = data.high[displayBar] ?? 0;
   const low = data.low[displayBar] ?? 0;
@@ -877,6 +945,33 @@ export function ChartWorkspace({
   const signal = data.signal[displayBar] ?? Number.NaN;
   const macdGreen = Number.isFinite(macd) && Number.isFinite(signal) && macd >= signal;
   const displayTime = data.time[displayBar] ?? 0;
+
+  // The trade plan of the signal picked from the feed (null until one is picked).
+  let focusedTrade: {
+    buy: boolean;
+    price: number;
+    stopLoss: number;
+    takeProfit: number;
+    status: string;
+    tone: 'text-bull' | 'text-bear' | 'text-faint';
+  } | null = null;
+  if (focusBar !== null) {
+    const signals = data.signals;
+    const index = lowerBoundSignalBar(signals, focusBar);
+    if (index < signals.count && (signals.barIndex[index] ?? -1) === focusBar) {
+      const resolveBar = signals.resolveBar[index] ?? -1;
+      const resolved = resolveBar !== -1 && resolveBar <= activeBar;
+      const won = resolved && (signals.outcome[index] ?? 0) === 1;
+      focusedTrade = {
+        buy: signals.action[index] === 1,
+        price: signals.price[index] ?? 0,
+        stopLoss: signals.stopLoss[index] ?? 0,
+        takeProfit: signals.takeProfit[index] ?? 0,
+        status: resolved ? (won ? 'WIN +2.0R' : 'LOSS −1.0R') : 'OPEN',
+        tone: resolved ? (won ? 'text-bull' : 'text-bear') : 'text-faint',
+      };
+    }
+  }
 
   return (
     <div className="chart-shell relative h-full w-full overflow-hidden bg-canvas">
@@ -913,6 +1008,23 @@ export function ChartWorkspace({
             V <span className="text-ink">{volume.toFixed(4)}</span>
           </span>
         </div>
+        {focusedTrade && (
+          <div className="numeric mt-1 flex items-baseline gap-3 text-micro text-muted">
+            <span className={`font-medium ${focusedTrade.buy ? 'text-bull' : 'text-bear'}`}>
+              {focusedTrade.buy ? 'BUY' : 'SELL'}
+            </span>
+            <span>
+              Entry <span className="text-ink">{formatPrice(focusedTrade.price)}</span>
+            </span>
+            <span>
+              SL <span className="text-bear">{formatPrice(focusedTrade.stopLoss)}</span>
+            </span>
+            <span>
+              TP <span className="text-bull">{formatPrice(focusedTrade.takeProfit)}</span>
+            </span>
+            <span className={`font-medium ${focusedTrade.tone}`}>{focusedTrade.status}</span>
+          </div>
+        )}
       </div>
 
       <div
