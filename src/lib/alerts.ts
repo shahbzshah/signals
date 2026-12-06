@@ -72,13 +72,16 @@ export interface SignalNotification {
   timeframe: string;
   price: string;
   time: string;
+  trade?: string;
 }
 
 export function showSignalNotification(signal: SignalNotification) {
   if (!notificationsSupported() || Notification.permission !== 'granted') return;
   try {
     const notification = new Notification(`${signal.action} · XAU/USD ${signal.timeframe}`, {
-      body: `Provisional Point 1 · ${signal.price} · ${signal.time} UTC`,
+      body: `Provisional Point 1 · ${signal.price} · ${signal.time} UTC${
+        signal.trade ? ` · ${signal.trade}` : ''
+      }`,
       tag: `xau-pp1-${signal.action}-${signal.time}`,
       silent: true,
     });

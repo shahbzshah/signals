@@ -13,7 +13,7 @@ import {
 } from '../lib/format';
 import { BellIcon, VolumeIcon } from './Icons';
 
-const ROW_HEIGHT = 34;
+const ROW_HEIGHT = 56;
 const OVERSCAN = 6;
 
 interface SignalFeedProps {
@@ -21,20 +21,56 @@ interface SignalFeedProps {
   timeframe: Timeframe;
   replayActive: boolean;
   revealedCount: number;
+  /** Bar the playhead (or the last bar, when replay is off) has reached. */
+  asOfBar: number;
   onSelectSignal: (barIndex: number) => void;
 }
+
+/**
+ * A trade only counts as resolved once the playhead has passed its resolve
+ * bar — during replay a trade whose TP/SL hit lies ahead still shows OPEN.
+ */
+function tradeStatus(
+  signals: SignalTable,
+  signalIndex: number,
+  asOfBar: number,
+): { label: string; tone: 'bull' | 'bear' | 'faint' } {
+  const resolveBar = signals.resolveBar[signalIndex] ?? -1;
+  if (resolveBar === -1 || resolveBar > asOfBar) return { label: 'OPEN', tone: 'faint' };
+  return (signals.outcome[signalIndex] ?? 0) === 1
+    ? { label: 'WIN +2.0R', tone: 'bull' }
+    : { label: 'LOSS −1.0R', tone: 'bear' };
+}
+
+const STATUS_TONE: Record<'bull' | 'bear' | 'faint', string> = {
+  bull: 'text-bull',
+  bear: 'text-bear',
+  faint: 'text-faint',
+};
 
 function SignalFeedImpl({
   signals,
   timeframe,
   replayActive,
   revealedCount,
+  asOfBar,
   onSelectSignal,
 }: SignalFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(360);
   const count = replayActive ? Math.max(0, Math.min(revealedCount, signals.count)) : signals.count;
+
+  // Win/loss tally over revealed trades, resolved only up to the playhead.
+  let wins = 0;
+  let losses = 0;
+  for (let index = 0; index < count; index += 1) {
+    const resolveBar = signals.resolveBar[index] ?? -1;
+    if (resolveBar === -1 || resolveBar > asOfBar) continue;
+    if ((signals.outcome[index] ?? 0) === 1) wins += 1;
+    else if ((signals.outcome[index] ?? 0) === -1) losses += 1;
+  }
+  const openCount = count - wins - losses;
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -75,6 +111,15 @@ function SignalFeedImpl({
         </span>
       </div>
 
+      {count > 0 && (
+        <div className="flex items-baseline gap-2 px-3 pt-1">
+          <span className="numeric text-micro text-bull">W {formatInteger(wins)}</span>
+          <span className="numeric text-micro text-bear">L {formatInteger(losses)}</span>
+          <span className="numeric text-micro text-faint">Open {formatInteger(openCount)}</span>
+          <span className="ml-auto text-micro text-faint">2R / −1R</span>
+        </div>
+      )}
+
       <div className="mt-2 grid grid-cols-[78px_38px_minmax(0,1fr)_minmax(0,1fr)_30px] gap-x-2 border-y border-hairline bg-canvas/40 px-3 py-1.5">
         <span className="section-label">Time</span>
         <span className="section-label">Side</span>
@@ -107,31 +152,53 @@ function SignalFeedImpl({
               const zone = signals.zone[signalIndex] ?? 0;
               const macd = signals.macd[signalIndex] ?? 0;
               const price = signals.price[signalIndex] ?? 0;
+              const stopLoss = signals.stopLoss[signalIndex] ?? 0;
+              const takeProfit = signals.takeProfit[signalIndex] ?? 0;
+              const status = tradeStatus(signals, signalIndex, asOfBar);
               return (
                 <button
                   key={`${signals.barIndex[signalIndex] ?? 0}-${signalIndex}`}
                   type="button"
-                  className="signal-row absolute inset-x-0 grid grid-cols-[78px_38px_minmax(0,1fr)_minmax(0,1fr)_30px] items-center gap-x-2 px-3 text-left"
+                  className="signal-row absolute inset-x-0 block px-3 py-1 text-left"
                   style={{ top: visual * ROW_HEIGHT, height: ROW_HEIGHT }}
                   onClick={() => onSelectSignal(signals.barIndex[signalIndex] ?? 0)}
                   title={`${formatStamp(time, true)} · ${buy ? 'BUY' : 'SELL'} · ${formatPrice(price)} · MACD ${formatMacd(macd)} · extreme ${formatStamp(
                     signals.extremeTime[signalIndex] ?? time,
-                  )} · ${zoneName(zone)}`}
+                  )} · ${zoneName(zone)} · SL ${formatPrice(stopLoss)} · TP ${formatPrice(takeProfit)} · ${status.label}`}
                 >
-                  <span className="numeric text-micro text-muted">
-                    <span className="text-faint">{formatShortDate(time)}</span> {formatTime(time)}
+                  <span className="grid h-8 grid-cols-[78px_38px_minmax(0,1fr)_minmax(0,1fr)_30px] items-center gap-x-2">
+                    <span className="numeric text-micro text-muted">
+                      <span className="text-faint">{formatShortDate(time)}</span> {formatTime(time)}
+                    </span>
+                    <span className={`numeric text-micro font-medium ${buy ? 'text-bull' : 'text-bear'}`}>
+                      {buy ? 'BUY' : 'SELL'}
+                    </span>
+                    <span className="numeric text-right text-micro text-ink">{formatPrice(price)}</span>
+                    <span className="numeric text-right text-micro text-muted">{formatMacd(macd)}</span>
+                    <span className="numeric text-right text-micro text-faint">{zoneShort(zone)}</span>
                   </span>
-                  <span className={`numeric text-micro font-medium ${buy ? 'text-bull' : 'text-bear'}`}>
-                    {buy ? 'BUY' : 'SELL'}
+                  <span className="mt-0.5 flex items-baseline gap-2 text-micro">
+                    <span className="numeric text-muted">
+                      SL <span className="text-ink">{formatPrice(stopLoss)}</span>
+                    </span>
+                    <span className="numeric text-muted">
+                      TP <span className="text-ink">{formatPrice(takeProfit)}</span>
+                    </span>
+                    <span className={`numeric font-medium ${STATUS_TONE[status.tone]}`}>
+                      {status.label}
+                    </span>
                   </span>
-                  <span className="numeric text-right text-micro text-ink">{formatPrice(price)}</span>
-                  <span className="numeric text-right text-micro text-muted">{formatMacd(macd)}</span>
-                  <span className="numeric text-right text-micro text-faint">{zoneShort(zone)}</span>
                 </button>
               );
             })}
           </div>
         )}
+      </div>
+
+      <div className="border-t border-hairline px-3 py-1.5">
+        <span className="text-micro text-faint">
+          Entry = signal close · SL 1× ATR(14) · TP 2R · first touch wins
+        </span>
       </div>
     </section>
   );

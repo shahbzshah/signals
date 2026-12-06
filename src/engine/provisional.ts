@@ -1,4 +1,5 @@
 import { computeMacdSeries } from './macd';
+import { buildTradePlans } from './tradePlan';
 import {
   DEFAULT_ENGINE_OPTIONS,
   type AnalysisResult,
@@ -296,6 +297,10 @@ export function analyzeSeries(
   );
   const stateFinishedAt = performance.now();
 
+  // Trade plans ride on the finished signals; their time is not counted in
+  // timingMs.total, which stays the PRD indicator-pass budget (macd + state).
+  const trades = buildTradePlans(series, signals);
+
   return {
     timeframe,
     options,
@@ -303,6 +308,7 @@ export function analyzeSeries(
     macd,
     signal,
     signals,
+    trades,
     zone,
     timingMs: {
       macd: macdFinishedAt - startedAt,

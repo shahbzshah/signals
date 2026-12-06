@@ -136,7 +136,6 @@ export default function App() {
   const cursorRef = useRef(0);
   const previousCursorRef = useRef(0);
   const cursorKeyRef = useRef('');
-  const seekDebounceRef = useRef<number | null>(null);
 
   cursorRef.current = cursor;
 
@@ -299,6 +298,8 @@ export default function App() {
       const action = signals.action[signalIndex] === 1 ? 'BUY' : 'SELL';
       const time = signals.time[signalIndex] ?? 0;
       const price = signals.price[signalIndex] ?? 0;
+      const stopLoss = signals.stopLoss[signalIndex] ?? Number.NaN;
+      const takeProfit = signals.takeProfit[signalIndex] ?? Number.NaN;
 
       if (chimeEnabled) playSignalChime(action);
       if (notificationsEnabled) {
@@ -307,6 +308,10 @@ export default function App() {
           timeframe,
           price: formatPrice(price),
           time: formatStamp(time, true),
+          trade:
+            Number.isFinite(stopLoss) && Number.isFinite(takeProfit)
+              ? `SL ${formatPrice(stopLoss)} · TP ${formatPrice(takeProfit)}`
+              : undefined,
         });
       }
     },
@@ -385,6 +390,9 @@ export default function App() {
     setReplayActive(true);
   }, [snapshot, replayActive]);
 
+  // Scrubbing seeks immediately: the old 50 ms debounce let the replay clock
+  // keep advancing the controlled slider under the user's finger, so a drag
+  // felt stuck. seekToBar pauses playback synchronously, so the thumb follows.
   const seekToBar = useCallback(
     (bar: number) => {
       if (!snapshot) return;
@@ -395,20 +403,6 @@ export default function App() {
       setCursor(next);
     },
     [snapshot],
-  );
-
-  const seekToBarDebounced = useCallback(
-    (bar: number) => {
-      if (!snapshot) return;
-      if (seekDebounceRef.current !== null) {
-        clearTimeout(seekDebounceRef.current);
-      }
-      seekDebounceRef.current = window.setTimeout(() => {
-        seekToBar(bar);
-        seekDebounceRef.current = null;
-      }, 50);
-    },
-    [snapshot, seekToBar],
   );
 
   const jumpToTime = useCallback(
@@ -555,7 +549,7 @@ export default function App() {
               onTogglePlay={togglePlay}
               onStep={stepForward}
               onSpeedChange={setSpeed}
-              onSeek={seekToBarDebounced}
+              onSeek={seekToBar}
               onJump={jumpToTime}
             />
           )}
@@ -566,6 +560,7 @@ export default function App() {
               timeframe={snapshot.timeframe}
               replayActive={replayActive}
               revealedCount={revealedSignalCount}
+              asOfBar={activeBar}
               onSelectSignal={handleSelectSignal}
             />
           ) : (

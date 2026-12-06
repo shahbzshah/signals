@@ -187,6 +187,11 @@ function buildSignalTable(analysis: AnalysisResult): SignalTable {
     zone: new Int8Array(count),
     extremeTime: new Float64Array(count),
     extremeMacd: new Float64Array(count),
+    stopLoss: new Float64Array(count),
+    takeProfit: new Float64Array(count),
+    risk: new Float64Array(count),
+    resolveBar: new Int32Array(count).fill(-1),
+    outcome: new Int8Array(count),
   };
 
   for (let index = 0; index < count; index += 1) {
@@ -201,6 +206,14 @@ function buildSignalTable(analysis: AnalysisResult): SignalTable {
     table.zone[index] = signal.zone === 'ABOVE_ZERO' ? 1 : signal.zone === 'BELOW_ZERO' ? -1 : 0;
     table.extremeTime[index] = signal.extremeTime;
     table.extremeMacd[index] = signal.extremeMacd;
+    const trade = analysis.trades[index];
+    if (!trade) continue;
+    table.stopLoss[index] = trade.stopLoss;
+    table.takeProfit[index] = trade.takeProfit;
+    table.risk[index] = trade.risk;
+    table.resolveBar[index] = trade.resolveBar;
+    table.outcome[index] =
+      trade.outcome === 'WIN' ? 1 : trade.outcome === 'LOSS' ? -1 : 0;
   }
 
   return table;
@@ -277,6 +290,11 @@ function transferables(snapshot: AnalysisSnapshot): Transferable[] {
     snapshot.signals.zone.buffer,
     snapshot.signals.extremeTime.buffer,
     snapshot.signals.extremeMacd.buffer,
+    snapshot.signals.stopLoss.buffer,
+    snapshot.signals.takeProfit.buffer,
+    snapshot.signals.risk.buffer,
+    snapshot.signals.resolveBar.buffer,
+    snapshot.signals.outcome.buffer,
   ];
   return list;
 }

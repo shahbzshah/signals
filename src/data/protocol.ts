@@ -30,6 +30,15 @@ export interface SignalTable {
   zone: Int8Array;
   extremeTime: Float64Array;
   extremeMacd: Float64Array;
+  /** Trade plan the bot attaches when the signal fires (entry = price). */
+  stopLoss: Float64Array;
+  takeProfit: Float64Array;
+  /** Entry-to-stop distance in price (1R). */
+  risk: Float64Array;
+  /** First bar after the signal where TP or SL was touched, or -1. */
+  resolveBar: Int32Array;
+  /** 1 = WIN, -1 = LOSS, 0 = OPEN (or not yet resolved at the playhead). */
+  outcome: Int8Array;
 }
 
 export interface AnalysisTiming {

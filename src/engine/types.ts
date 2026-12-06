@@ -66,6 +66,30 @@ export interface ProvisionalSignal {
   extremeMacd: number;
 }
 
+export type TradeOutcome = 'WIN' | 'LOSS' | 'OPEN';
+
+/**
+ * The trade the bot attaches to a signal when it fires.
+ *
+ * Entry is the signal bar close. Risk is 1 ATR(14): the stop sits 1 ATR
+ * against the trade, the target 2 ATR with it (2R). Outcome is decided by
+ * first touch of stop or target on later bars; a bar touching both counts
+ * as a loss. `resolveBar` is the first bar after the signal where the trade
+ * closed, or -1 while still open — the UI only counts a trade resolved
+ * once the playhead has passed `resolveBar`, so replay never leaks the future.
+ */
+export interface TradePlan {
+  entry: number;
+  stopLoss: number;
+  takeProfit: number;
+  /** Entry-to-stop distance in price (1R). */
+  risk: number;
+  outcome: TradeOutcome;
+  resolveBar: number;
+  /** +2 on WIN, -1 on LOSS, 0 while OPEN. */
+  resultR: number;
+}
+
 export interface ZoneSnapshot {
   confirmedSide: ZoneSide;
   pendingSide: ZoneSide;
@@ -89,6 +113,8 @@ export interface AnalysisResult {
   macd: Float64Array;
   signal: Float64Array;
   signals: ProvisionalSignal[];
+  /** One trade plan per signal, in the same order as `signals`. */
+  trades: TradePlan[];
   zone: ZoneSeries;
   timingMs: {
     macd: number;
