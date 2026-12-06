@@ -462,6 +462,8 @@ export default function App() {
       if (!snapshot) return;
       if (replayActive) {
         seekToBar(barIndex);
+        setFocusBar(barIndex);
+        setFocusToken((token) => token + 1);
         return;
       }
       setPlaying(false);

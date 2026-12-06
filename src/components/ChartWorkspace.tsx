@@ -260,7 +260,6 @@ export function ChartWorkspace({
   const internalRef = useRef(false);
   const replayRef = useRef(replayActive);
   const cursorRef = useRef(replayCursor);
-  const focusAnimationRef = useRef<number | null>(null);
   const macdOverlayRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
   const tradeLinesRef = useRef<IPriceLine[]>([]);
@@ -411,8 +410,12 @@ export function ChartWorkspace({
     [updateMarkers, updatePlayhead],
   );
 
+  // Centre the chart on a bar and fit the price axis to a trade plan.
+  // Deliberately synchronous: the earlier 180ms rAF slide never visibly
+  // moved the chart (the frame chain did not run to completion in the
+  // verification browser), so a tap now jumps straight to the trade.
   const centerOnBar = useCallback(
-    (barIndex: number, smooth: boolean, onDone?: () => void) => {
+    (barIndex: number, onDone?: () => void) => {
       const chart = chartRef.current;
       const current = dataRef.current;
       if (!chart || !current) return;
@@ -435,48 +438,12 @@ export function ChartWorkspace({
       const from = clamp(local - Math.floor(span / 2), 0, Math.max(0, length - span));
       const to = from + span;
 
-      if (!smooth) {
-        internalRef.current = true;
-        chart.timeScale().setVisibleLogicalRange({ from, to });
-        internalRef.current = false;
-        onDone?.();
-        return;
-      }
-
-      if (focusAnimationRef.current !== null) {
-        cancelAnimationFrame(focusAnimationRef.current);
-      }
-      const startRange = chart.timeScale().getVisibleLogicalRange();
-      if (!startRange) {
-        onDone?.();
-        return;
-      }
-      const startedAt = performance.now();
-      const duration = 180;
       internalRef.current = true;
-
-      const step = (now: number) => {
-        const progress = clamp((now - startedAt) / duration, 0, 1);
-        const eased = 1 - Math.pow(1 - progress, 3);
-        const animate = chartRef.current;
-        if (!animate) return;
-        animate.timeScale().setVisibleLogicalRange({
-          from: startRange.from + (from - startRange.from) * eased,
-          to: startRange.to + (to - startRange.to) * eased,
-        });
-        updatePlayhead();
-        if (progress < 1) {
-          focusAnimationRef.current = requestAnimationFrame(step);
-        } else {
-          focusAnimationRef.current = null;
-          internalRef.current = false;
-          onDone?.();
-        }
-      };
-
-      focusAnimationRef.current = requestAnimationFrame(step);
+      chart.timeScale().setVisibleLogicalRange({ from, to });
+      internalRef.current = false;
+      onDone?.();
     },
-    [applyWindow, updatePlayhead],
+    [applyWindow],
   );
 
   const followToEdge = useCallback(() => {
@@ -840,7 +807,6 @@ export function ChartWorkspace({
       chart.timeScale().unsubscribeSizeChange(updateOverlayGeometry);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRange);
       chart.unsubscribeCrosshairMove(handleCrosshair);
-      if (focusAnimationRef.current !== null) cancelAnimationFrame(focusAnimationRef.current);
       bundleRef.current = null;
       chartRef.current = null;
       chart.remove();
@@ -852,10 +818,6 @@ export function ChartWorkspace({
     dataRef.current = data;
     resumeAutoScale();
     setHoveredBar(null);
-    if (focusAnimationRef.current !== null) {
-      cancelAnimationFrame(focusAnimationRef.current);
-      focusAnimationRef.current = null;
-    }
 
     if (replayActive) {
       const end = clamp(replayCursor + 1, 1, data.bars);
@@ -932,7 +894,7 @@ export function ChartWorkspace({
     const stopLoss = signals.stopLoss[index] ?? 0;
     const takeProfit = signals.takeProfit[index] ?? 0;
     if (!Number.isFinite(stopLoss) || !Number.isFinite(takeProfit)) return;
-    centerOnBar(focusBar, true, () => fitPriceToTrade(stopLoss, takeProfit));
+    centerOnBar(focusBar, () => fitPriceToTrade(stopLoss, takeProfit));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusToken, focusBar, centerOnBar, fitPriceToTrade]);
 

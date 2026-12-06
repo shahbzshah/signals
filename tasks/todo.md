@@ -16,3 +16,4 @@
 - [x] Trade plans (2026-12-06): ATR(14) entry/SL/TP per signal + WIN/LOSS/OPEN outcome tracking, replay-safe (resolveBar gating), W/L/Open tally, SL/TP in notifications
 - [x] Replay scrubber fix (2026-12-06): immediate seek, dropped the 50 ms debounce that let the play clock fight the drag
 - [x] Chart trade drawing (2026-12-06): exit dots on closed trades (green = TP, red = SL, playhead-gated), dashed Entry/TP/SL price lines + header plan for the picked signal
+- [x] Focus fix (2026-12-06): tapping a signal pans the chart to its entry bar and fits SL..TP in view (also in replay); fit releases to auto-scale on play/pan/new analysis; exit dots bigger
