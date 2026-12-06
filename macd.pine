@@ -1,0 +1,2869 @@
+//@version=6
+
+indicator("CM_MACD_Ult_MTF_Full_Extreme_Alert V84", shorttitle="CM_MACD_EXTREME", overlay=false, max_labels_count=500, max_lines_count=500, max_boxes_count=100)
+
+
+
+//==================================================
+
+// 01. Parameter Settings
+
+//==================================================
+
+
+
+useCurrentRes = input.bool(true, "Use current chart timeframe", group="MACD Display & Parameters")
+
+resCustom = input.timeframe("60", "Custom MACD timeframe", group="MACD Display & Parameters", tooltip="After turning off 'Use current chart timeframe', the timeframe selected here is applied.")
+
+
+
+smd = input.bool(true, "Show MACD line and signal line", group="MACD Display & Parameters")
+
+sd = input.bool(true, "Show MACD and signal line crossover dots", group="MACD Display & Parameters")
+
+sh = input.bool(false, "Show MACD histogram", group="MACD Display & Parameters")
+
+
+
+macd_colorChange = input.bool(true, "MACD line changes colour by long/short direction", group="MACD Display & Parameters")
+
+hist_colorChange = input.bool(true, "Histogram uses four-colour display", group="MACD Display & Parameters")
+
+
+
+fastLength = input.int(12, minval=1, title="Fast MA period", group="MACD Display & Parameters")
+
+slowLength = input.int(26, minval=1, title="Slow MA period", group="MACD Display & Parameters")
+
+signalLength = input.int(9, minval=1, title="Signal line period", group="MACD Display & Parameters")
+
+
+
+//==================================================
+
+// 02. Double Top / Double Bottom Similarity Settings
+
+//==================================================
+
+
+
+similarityTolerance = input.float(
+
+     8.0,
+
+     "Double Top / Double Bottom similarity tolerance (%)",
+
+     minval=0.0,
+
+     maxval=100.0,
+
+     step=0.5, group="Double Top / Double Bottom Detection")
+
+// For an already-formed provisional double top / double bottom, keep the original similar pairing first when confirmed at the zero line.
+// Only when there is no qualifying pattern and individual Point 1 / Point 2 need to be shown, use the extreme rule of the highest red dot / lowest green dot.
+pairSelectionMode = input.string("Adjacent pairing first", "Double Top / Double Bottom crossover-point pairing method", options=["Adjacent pairing first", "Original extreme first"], tooltip="A provisional double top / double bottom that meets the similarity is still confirmed with its original pairing after completing at the zero line. When there is no qualifying pattern, Point 1 uses the highest red dot or lowest green dot, and Point 2 only takes the next crossover to the right. Keep the original default option and settings interface.", group="Double Top / Double Bottom Detection")
+
+// LL / HH search method: A = most recent swing turning point; B = extreme within the range
+llhhMode = input.string("Most recent swing turning point", "High / low search method", options=["Most recent swing turning point", "Price extreme within the range"], tooltip="Most recent swing turning point: the most recently confirmed low or high to the left of Point 2. Price extreme within the range: the lowest or highest price within this MACD zero-line range, up to Point 2.", group="Double Top / Double Bottom Detection")
+swingStrength = input.int(3, "Bars to confirm a swing turning point", minval=1, maxval=20, group="Double Top / Double Bottom Detection")
+zeroBreakConfirmBars = input.int(7, "MACD zero-line false-breakout allowance in bars", minval=0, maxval=50, group="MACD Display & Parameters", tooltip="V82: on the first cross of the zero line, first show a countdown for a double top / double bottom pending confirmation. By default, returning to the original side within 7 bars restores the provisional state and keeps accumulating; only if the 8th consecutive bar is still on the new side is it formally confirmed. Set to 0 to confirm on the first bar.")
+showTopGreenHighlight = input.bool(true, "Mark the range after a double top where a green dot appears again", group="Double Top / Double Bottom Detection", tooltip="Only when MACD stays above the zero line throughout: from the red dot of a double top / provisional double top / Point 2 / provisional Point 2 to the next green dot; cancelled if it breaks below or touches the zero line midway. Never drawn from Point 1.")
+showBottomRedHighlight = input.bool(true, "Mark the range after a double bottom where a red dot appears again", group="Double Top / Double Bottom Detection", tooltip="Only when MACD stays below the zero line throughout: from the green dot of a double bottom / provisional double bottom / Point 2 / provisional Point 2 to the next red dot; cancelled if it breaks above or touches the zero line midway. Never drawn from Point 1.")
+maxHighlightGroups = input.int(2, "Maximum background-box groups shown per zero-line range", minval=1, maxval=10, group="Double Top / Double Bottom Detection", tooltip="Default 2 groups. After a new signal is confirmed, keep the most recent background boxes in the same range; delete older boxes in that range beyond the count. Double tops and double bottoms are counted separately.")
+highlightPane = input.string("Show both", "Double Top / Double Bottom background-box display position", options=["Candlestick main chart", "MACD sub-chart", "Show both"], group="Double Top / Double Bottom Detection", tooltip="Choose the candlestick main chart, the MACD sub-chart, or both; all use a full-height semi-transparent vertical background with no border. The same signal counts as 1 group across the main and sub-charts.")
+showAllFibo = input.bool(false, "Enable FIBO display and real-time alerts", group="Fibonacci (FIBO) Settings", tooltip="Off by default. Provisional and the latest confirmed FIBO are all shown; the previous confirmed FIBO group is kept with level-by-level display. After first touching 6.618, pre-generate up to 10 (7, 7.386, 7.618 ... 10); beyond 10, generate the next level only when each level is touched. Each group alerts once per level on first touch during the session.")
+showConfirmedTp = input.bool(true, "Confirmed and provisional FIBO show TP target zones", group="Fibonacci (FIBO) Settings", tooltip="Provisional and confirmed FIBO mark TP together; TP1 = 1.24-1.618, TP2 = 2, TP3 = 2.382-2.618, TP4 = 3, and so on. Only the current latest group shows the pale zone.")
+upFiboCount = input.int(5, "Zero line upward: show the most recent FIBO groups", minval=0, maxval=5, group="Fibonacci (FIBO) Settings", tooltip="0 = do not show long FIBO; 1-5 = keep the specified number of most recent groups.")
+downFiboCount = input.int(5, "Zero line downward: show the most recent FIBO groups", minval=0, maxval=5, group="Fibonacci (FIBO) Settings", tooltip="0 = do not show short FIBO; 1-5 = keep the specified number of most recent groups.")
+priceGuideBars = input.int(15, "Fixed extension in bars for the bright-blue reference lines", minval=1, maxval=500, group="Fibonacci (FIBO) Settings", tooltip="Applies to FIBO 0.118, 0.242, 0.382, 0.5. Provisional and the latest confirmed group extend left from the anchor by the specified number of bars (default 15); earlier confirmed historical groups keep extending to the right.")
+// The following are built-in FIBO parameters, not shown in the settings panel.
+showBearFibo = true
+showBullFibo = true
+fiboExtendBars = 50
+autoRevealFibo = true // The previous confirmed FIBO group is kept with level-by-level display; the latest group is shown all at once.
+fiboTouchAlert = true
+showFibo0 = true
+showFibo236 = true
+showFibo382 = true
+showFibo500 = true
+showFibo618 = true
+showFibo786 = true
+showFibo1 = true
+showFibo1382 = true
+showFibo1618 = true
+showFibo2 = true
+showFibo3 = true
+showFibo4 = true
+showFibo5 = true
+showFibo6 = true
+showFibo2382 = true
+showFibo2618 = true
+showFibo3382 = true
+showFibo3618 = true
+showFibo0242 = true
+showFibo0702 = true
+showFibo0886 = true
+showFibo1124 = true
+showFibo0118 = true
+showFibo4382 = true
+showFibo4618 = true
+showFibo5382 = true
+showFibo6382 = true
+showFibo6618 = true
+
+ // latest group FIBO objects and touch status
+var line[] autoFiboLines = array.new_line()
+var label[] autoFiboLabels = array.new_label()
+var float[] autoFiboRatios = array.new_float()
+var color[] autoFiboLineColors = array.new_color()
+var color[] autoFiboLabelColors = array.new_color()
+var float activeFiboBase = na
+var float activeFiboRange = na
+var float maxFiboReached = 1.0
+var float lastFiboAlerted = 1.0
+// Upward FIBO: the latest group is tracked by autoFibo*, old groups are kept in the historical array.
+var line[] upHistoryLines = array.new_line()
+var label[] upHistoryLabels = array.new_label()
+var int[] upHistorySizes = array.new_int()
+// Downward FIBO: each group lines and labels managed together, delete the oldest group when the set number of groups is exceeded.
+var line[] downFiboLines = array.new_line()
+var label[] downFiboLabels = array.new_label()
+var int[] downFiboSizes = array.new_int()
+
+// Provisional pattern and Confirmed FIBO stored separately, always keep only one group per current range.
+var line[] provisionalUpLines = array.new_line()
+var label[] provisionalUpLabels = array.new_label()
+var line[] provisionalDownLines = array.new_line()
+var label[] provisionalDownLabels = array.new_label()
+// previous group Confirmed FIBO (left) and when previous Provisional FIBO (right) vertical dashed line minute boundary.
+var line fiboGroupDivider = na
+
+// Provisional and latest confirmed FIBO show all levels; the previous confirmed FIBO group still shows level by level.
+// Display status does not mean a touch, during the session alert still only in first actual touch time trigger.
+var line[] watchedFiboLines = array.new_line()
+var label[] watchedFiboLabels = array.new_label()
+var float[] watchedFiboPrices = array.new_float()
+var float[] watchedFiboRatios = array.new_float()
+var color[] watchedFiboColors = array.new_color()
+var bool[] watchedFiboTouched = array.new_bool()
+var bool[] watchedFiboAlwaysVisible = array.new_bool()
+var int[] watchedFiboIds = array.new_int()
+// Store the original left and right anchors of the confirmed FIBO, for Provisional FIBO switch to display on the left when it appears.
+var int[] watchedFiboOriginalX1 = array.new_int()
+var int[] watchedFiboOriginalX2 = array.new_int()
+// Confirmed / Provisional FIBO TP range reuse the existing horizontal lines; hide the old group together when switching groups.
+var linefill[] confirmedTpFills = array.new_linefill()
+var int[] confirmedTpFillGroups = array.new_int()
+var bool[] confirmedTpFillProvisional = array.new_bool()
+var line[] confirmedTpFillFirstLines = array.new_line()
+var line[] confirmedTpFillSecondLines = array.new_line()
+varip string[] notifiedFiboKeys = array.new_string()
+// For alerts: track adjacent real-time quotes, and whether that FIBO level already existed in a previous real-time update.
+// no longer judge an intraday "right now" touch from a whole bar's high/low.
+varip float previousRealtimePrice = na
+varip int previousRealtimeBar = na
+varip string[] armedFiboAlertKeys = array.new_string()
+
+// FIBO Key levels use unified colours: 0.382/0.5/0.618 orange, 1.24 purple, 1.382 yellow, 1.618 magenta.
+fiboLevelColor(float ratio, color fallback) =>
+    ratio == 0.382 or ratio == 0.5 or ratio == 0.618 ? color.orange : ratio == 1.24 ? color.purple : ratio == 1.382 ? color.yellow : ratio == 1.618 ? color.fuchsia : fallback
+
+// Show the FIBO price using the instrument's minimum tick size (for example 0.618 (61285)).
+fiboPriceLabel(string level, float price) =>
+    level + " (" + str.tostring(price, format.mintick) + ")"
+
+fiboDefaultColor(float ratio, bool upward) =>
+    color base = ratio == 0.0 ? color.gray : ratio == 1.0 ? (upward ? color.red : color.green) : ratio >= 2.0 ? color.aqua : color.gray
+    fiboLevelColor(ratio, base)
+
+// 6.618 auto-extend after that: 7, 7.386, 7.618, 8, 8.386, 8.618...
+// This is a user-specified custom sequence, and does not affect the existing ratios below 6.618.
+nextAutoExtensionRatio(float currentRatio) =>
+    float nextInteger = math.floor(currentRatio + 0.0001)
+    float fraction = currentRatio - nextInteger
+    float nextRatio = currentRatio < 7.0 ? 7.0 : fraction < 0.3859 ? nextInteger + 0.386 : fraction < 0.6179 ? nextInteger + 0.618 : nextInteger + 1.0
+    math.round(nextRatio * 1000.0) / 1000.0
+
+unwatchFibo(line ln) =>
+    // Provisional FIBO is redrawn frequently, first delete the TP band belonging to it, to avoid leaving invalidated objects behind.
+    int tpCount = array.size(confirmedTpFills)
+    if tpCount > 0
+        for offset = 0 to tpCount - 1
+            int j = tpCount - 1 - offset
+            if array.get(confirmedTpFillFirstLines, j) == ln or array.get(confirmedTpFillSecondLines, j) == ln
+                linefill.delete(array.remove(confirmedTpFills, j))
+                array.remove(confirmedTpFillGroups, j)
+                array.remove(confirmedTpFillProvisional, j)
+                array.remove(confirmedTpFillFirstLines, j)
+                array.remove(confirmedTpFillSecondLines, j)
+    int n = array.size(watchedFiboLines)
+    if n > 0
+        for offset = 0 to n - 1
+            int i = n - 1 - offset
+            if array.get(watchedFiboLines, i) == ln
+                array.remove(watchedFiboLines, i)
+                array.remove(watchedFiboLabels, i)
+                array.remove(watchedFiboPrices, i)
+                array.remove(watchedFiboRatios, i)
+                array.remove(watchedFiboColors, i)
+                array.remove(watchedFiboTouched, i)
+                array.remove(watchedFiboAlwaysVisible, i)
+                array.remove(watchedFiboIds, i)
+                array.remove(watchedFiboOriginalX1, i)
+                array.remove(watchedFiboOriginalX2, i)
+                break
+
+watchFiboGroup(line[] lines, label[] labels, int startIndex, int labelOffset, float basePrice, float extremePrice, bool upward, int groupId, bool provisional) =>
+    int count = array.size(lines)
+    if count > startIndex and extremePrice != basePrice
+        for i = startIndex to count - 1
+            line ln = array.get(lines, i)
+            label lb = array.get(labels, i + labelOffset)
+            float price = line.get_y1(ln)
+            float ratio = math.round((price - basePrice) / (extremePrice - basePrice) * 1000.0) / 1000.0
+            color c = fiboDefaultColor(ratio, upward)
+            // Provisional and Confirmed FIBO all show every level at once; transparency only distinguishes provisional from confirmed.
+            // Touch status is separate from display, an alert is only sent on an actual first touch.
+            bool isAnchor = ratio == 0.0 or ratio == 1.0
+            line.set_color(ln, color.new(c, provisional ? 40 : 0))
+            label.set_color(lb, color.new(c, provisional ? 75 : 70))
+            label.set_textcolor(lb, color.white)
+            array.push(watchedFiboLines, ln)
+            array.push(watchedFiboLabels, lb)
+            array.push(watchedFiboPrices, price)
+            array.push(watchedFiboRatios, ratio)
+            array.push(watchedFiboColors, c)
+            array.push(watchedFiboTouched, isAnchor)
+            array.push(watchedFiboAlwaysVisible, provisional)
+            array.push(watchedFiboIds, groupId)
+            array.push(watchedFiboOriginalX1, line.get_x1(ln))
+            array.push(watchedFiboOriginalX2, line.get_x2(ln))
+            if showConfirmedTp
+                // TP even numbers fall on whole-number levels; odd numbers fall in the x.382-x.618 range.
+                int whole = int(math.floor(ratio + 0.0001))
+                bool wholeTarget = whole >= 2 and math.abs(ratio - whole) < 0.0005
+                bool bandTop = whole >= 1 and math.abs(ratio - (whole + 0.618)) < 0.0005
+                if wholeTarget or bandTop
+                    int tpNumber = wholeTarget ? whole * 2 - 2 : whole * 2 - 1
+                    label.set_text(lb, label.get_text(lb) + "  TP" + str.tostring(tpNumber))
+                // each group's upper and lower bounds are registered once; the fill is only created when the second line is added, to avoid duplicate objects.
+                float pairedRatio = na
+                if bandTop
+                    pairedRatio := whole == 1 ? 1.24 : whole + (whole >= 7 ? 0.386 : 0.382)
+                else if math.abs(ratio - 1.24) < 0.0005
+                    pairedRatio := 1.618
+                else if whole >= 2 and math.abs(ratio - (whole + (whole >= 7 ? 0.386 : 0.382))) < 0.0005
+                    pairedRatio := whole + 0.618
+                if not na(pairedRatio) and array.size(watchedFiboLines) > 1
+                    for j = 0 to array.size(watchedFiboLines) - 2
+                        if array.get(watchedFiboIds, j) == groupId and array.get(watchedFiboAlwaysVisible, j) == provisional and math.abs(array.get(watchedFiboRatios, j) - pairedRatio) < 0.0005
+                            linefill tpFill = linefill.new(array.get(watchedFiboLines, j), ln, color.new(color.aqua, 90))
+                            array.push(confirmedTpFills, tpFill)
+                            array.push(confirmedTpFillGroups, groupId)
+                            array.push(confirmedTpFillProvisional, provisional)
+                            array.push(confirmedTpFillFirstLines, array.get(watchedFiboLines, j))
+                            array.push(confirmedTpFillSecondLines, ln)
+                            break
+
+// Compare using the two crossover points' own magnitudes, to avoid always getting 100% when there are only two points because "whole-range extreme = two-point difference".
+crossoverDifferencePct(float first, float second) =>
+    float reference = math.max(math.abs(first), math.abs(second))
+    reference > 0 ? math.abs(second - first) / reference * 100.0 : 0.0
+
+// Return the Point 1 index; Point 2 is fixed as the immediately adjacent same-direction crossover point to its right.
+selectCrossoverPair(float[] values, bool highestIsExtreme) =>
+    int count = array.size(values)
+    int chosen = na
+    if count > 0
+        chosen := 0
+        float extreme = array.get(values, 0)
+        if count > 1
+            for i = 1 to count - 1
+                float candidate = array.get(values, i)
+                if (highestIsExtreme and candidate > extreme) or (not highestIsExtreme and candidate < extreme)
+                    extreme := candidate
+                    chosen := i
+    chosen
+
+// For provisional patterns only: get the most recent adjacent crossover pair that passes the similarity, unaffected by the confirmed pairing mode.
+findRecentSimilarPair(float[] values) =>
+    int chosen = na
+    int count = array.size(values)
+    if count >= 2
+        for i = 0 to count - 2
+            if crossoverDifferencePct(array.get(values, i), array.get(values, i + 1)) <= similarityTolerance
+                chosen := i
+    chosen
+
+// After a breakout, pair only from the new round of crossover points; keep the original array for confirmed zero-line confirmation.
+findRecentSimilarPairFrom(float[] values, int startIndex) =>
+    int chosen = na
+    int count = array.size(values)
+    if count - startIndex >= 2
+        for i = startIndex to count - 2
+            if crossoverDifferencePct(array.get(values, i), array.get(values, i + 1)) <= similarityTolerance
+                chosen := i
+    chosen
+
+selectProvisionalExtremeFrom(float[] values, bool highestIsExtreme, int startIndex) =>
+    int chosen = na
+    int count = array.size(values)
+    if count > startIndex
+        chosen := startIndex
+        float extreme = array.get(values, startIndex)
+        if count - startIndex >= 2
+            for i = startIndex + 1 to count - 1
+                float candidate = array.get(values, i)
+                if (highestIsExtreme and candidate > extreme) or (not highestIsExtreme and candidate < extreme)
+                    extreme := candidate
+                    chosen := i
+    chosen
+
+// For provisional points only: each time a new crossover point is added, re-select the most extreme point in this range as provisional Point 1.
+// in a negative range pick the smallest MACD (the most negative); in a positive range pick the largest MACD.
+selectProvisionalExtreme(float[] values, bool highestIsExtreme) =>
+    int best = 0
+    int count = array.size(values)
+    if count > 1
+        float extreme = array.get(values, 0)
+        for i = 1 to count - 1
+            float candidate = array.get(values, i)
+            if (highestIsExtreme and candidate > extreme) or (not highestIsExtreme and candidate < extreme)
+                extreme := candidate
+                best := i
+    best
+
+clearProvisionalDrawing(line[] lines, label[] labels) =>
+    while array.size(lines) > 0
+        line ln = array.pop(lines)
+        unwatchFibo(ln)
+        line.delete(ln)
+    while array.size(labels) > 0
+        label.delete(array.pop(labels))
+
+// Provisional FIBO Use the currently set horizontal-line levels, distinguished from confirmed FIBO by a semi-transparent style.
+// upward=true: LL=0, HH=1; false: HH=0, LL=1.
+drawProvisionalDrawing(int baseBar, int extremeBar, int endBar, float basePrice, float extremePrice, bool upward, bool showLevels, line[] lines, label[] labels) =>
+    float[] levels = array.from(0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.382, 1.618, 2.0, 3.0, 4.0, 5.0, 6.0, 2.382, 2.618, 3.382, 3.618, 0.242, 0.702, 0.886, 1.24, 0.118, 4.382, 4.618, 5.382, 6.382, 6.618)
+    bool[] enabled = array.from(showFibo0, showFibo236, showFibo382, showFibo500, showFibo618, showFibo786, showFibo1, showFibo1382, showFibo1618, showFibo2, showFibo3, showFibo4, showFibo5, showFibo6, showFibo2382, showFibo2618, showFibo3382, showFibo3618, showFibo0242, showFibo0702, showFibo0886, showFibo1124, showFibo0118, showFibo4382, showFibo4618, showFibo5382, showFibo6382, showFibo6618)
+    color baseColor = upward ? color.lime : color.red
+    label baseMark = label.new(baseBar, basePrice, upward ? "Prov LL" : "Prov HH", xloc=xloc.bar_index, yloc=yloc.price, style=upward ? label.style_label_up : label.style_label_down, color=color.new(baseColor, 40), textcolor=color.white, size=size.tiny, force_overlay=true)
+    label extremeMark = label.new(extremeBar, extremePrice, upward ? "Prov HH" : "Prov LL", xloc=xloc.bar_index, yloc=yloc.price, style=upward ? label.style_label_down : label.style_label_up, color=color.new(baseColor, 40), textcolor=color.white, size=size.tiny, force_overlay=true)
+    array.push(labels, baseMark)
+    array.push(labels, extremeMark)
+    for k = 0 to array.size(levels) - 1
+        if showLevels and array.get(enabled, k)
+            float ratio = array.get(levels, k)
+            float price = basePrice + (extremePrice - basePrice) * ratio
+            color levelColor = fiboLevelColor(ratio, baseColor)
+            string levelName = ratio == 0.0 ? (upward ? "Prov 0 (LL)" : "Prov 0 (HH)") : ratio == 1.0 ? (upward ? "Prov 1 (HH)" : "Prov 1 (LL)") : " Prov " + str.tostring(ratio, "#.###")
+            line ln = line.new(baseBar, price, endBar + fiboExtendBars, price, xloc=xloc.bar_index, color=color.new(levelColor, 55), style=line.style_dashed, width=1, force_overlay=true)
+            label lb = label.new(endBar + fiboExtendBars, price, fiboPriceLabel(levelName, price), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(levelColor, 75), textcolor=color.white, size=size.tiny, force_overlay=true)
+            array.push(lines, ln)
+            array.push(labels, lb)
+
+// Downward FIBO: HH=0, LL=1, extension levels are calculated towards lower prices.
+// Return the number of horizontal lines added this time, to make it easy to remove historical objects by "group".
+drawDownFibo(int startBar, int endBar, float highPrice, float lowPrice) =>
+    float[] levels = array.from(0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.382, 1.618, 2.0, 3.0, 4.0, 5.0, 6.0, 2.382, 2.618, 3.382, 3.618, 0.242, 0.702, 0.886, 1.24, 0.118, 4.382, 4.618, 5.382, 6.382, 6.618)
+    bool[] enabled = array.from(showFibo0, showFibo236, showFibo382, showFibo500, showFibo618, showFibo786, showFibo1, showFibo1382, showFibo1618, showFibo2, showFibo3, showFibo4, showFibo5, showFibo6, showFibo2382, showFibo2618, showFibo3382, showFibo3618, showFibo0242, showFibo0702, showFibo0886, showFibo1124, showFibo0118, showFibo4382, showFibo4618, showFibo5382, showFibo6382, showFibo6618)
+    int created = 0
+    for k = 0 to array.size(levels) - 1
+        if array.get(enabled, k)
+            float ratio = array.get(levels, k)
+            float price = highPrice - (highPrice - lowPrice) * ratio
+            color defaultColor = ratio == 0.0 ? color.gray : ratio == 1.0 ? color.green : ratio > 1.0 ? color.aqua : color.gray
+            color levelColor = fiboLevelColor(ratio, defaultColor)
+            string levelName = ratio == 0.0 ? "0 (HH)" : ratio == 1.0 ? "1 (LL)" : str.tostring(ratio, "#.###")
+            line ln = line.new(startBar, price, endBar + fiboExtendBars, price, xloc=xloc.bar_index, color=levelColor, width=ratio == 1.0 ? 2 : 1, force_overlay=true)
+            label lb = label.new(endBar + fiboExtendBars, price, fiboPriceLabel(levelName, price), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(levelColor, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+            array.push(downFiboLines, ln)
+            array.push(downFiboLabels, lb)
+            created += 1
+    created
+
+
+
+
+//==================================================
+
+// 03. Timeframe
+
+//==================================================
+
+
+
+res = useCurrentRes ? timeframe.period : resCustom
+
+
+
+//==================================================
+
+// 04. MACD Calculation
+
+//==================================================
+
+
+
+getMACD() =>
+
+    fastMA = ta.ema(close, fastLength)
+
+    slowMA = ta.ema(close, slowLength)
+
+    macdValue = fastMA - slowMA
+
+    signalValue = ta.sma(macdValue, signalLength)
+
+    histValue = macdValue - signalValue
+
+    [macdValue, signalValue, histValue]
+
+
+
+[outMacD, outSignal, outHist] = request.security(
+
+     syminfo.tickerid,
+
+     res,
+
+     getMACD(),
+
+     gaps=barmerge.gaps_off,
+
+     lookahead=barmerge.lookahead_off)
+
+
+
+//==================================================
+
+// 05. Histogram Four Colours
+
+//==================================================
+
+
+
+histA_IsUp = outHist > outHist[1] and outHist > 0
+
+histA_IsDown = outHist < outHist[1] and outHist > 0
+
+
+
+histB_IsDown = outHist < outHist[1] and outHist <= 0
+
+histB_IsUp = outHist > outHist[1] and outHist <= 0
+
+
+
+plot_color = hist_colorChange ?
+
+     histA_IsUp ? color.aqua :
+
+     histA_IsDown ? color.blue :
+
+     histB_IsDown ? color.red :
+
+     histB_IsUp ? color.maroon :
+
+     color.yellow :
+
+     color.gray
+
+
+
+//==================================================
+
+// 06. MACD Colours
+
+//==================================================
+
+
+
+macd_IsAbove = outMacD >= outSignal
+
+
+
+macd_color = macd_colorChange ?
+
+     macd_IsAbove ? color.lime : color.red :
+
+     color.red
+
+
+
+signal_color = color.yellow
+
+
+
+//==================================================
+
+// 07. Original MACD Chart
+
+//==================================================
+
+
+
+plot(
+
+     smd ? outMacD : na,
+
+     title="MACD",
+
+     color=macd_color,
+
+     linewidth=4)
+
+
+
+plot(
+
+     smd ? outSignal : na,
+
+     title=" Signal Line ",
+
+     color=signal_color,
+
+     linewidth=2)
+
+
+
+plot(
+
+     sh ? outHist : na,
+
+     title=" Histogram ",
+
+     color=plot_color,
+
+     style=plot.style_histogram,
+
+     linewidth=4)
+
+
+
+//==================================================
+
+// 08. Original Crossover Dots
+
+//==================================================
+
+
+
+crossEvent = ta.cross(outMacD, outSignal)
+
+
+
+plot(
+
+     sd and crossEvent ? outSignal : na,
+
+     title="Crossover Dots",
+
+     style=plot.style_circles,
+
+     linewidth=4,
+
+     color=macd_color)
+
+
+
+//==================================================
+
+// 09. Zero Line
+
+//==================================================
+
+
+
+hline(
+
+     0,
+
+     "0 Line",
+
+     linestyle=hline.style_dotted,
+
+     linewidth=1,
+
+     color=color.white)
+
+
+
+//==================================================
+
+// 10. Crossover and Zero-Line Detection
+
+//==================================================
+
+
+
+redCross = ta.crossunder(outMacD, outSignal)
+
+greenCross = ta.crossover(outMacD, outSignal)
+
+
+
+// MACD Zero LineThe false-breakout allowance in bars for returning to the original side of the zero line can be adjusted in settings (default 6).
+// Only update the count at bar close, to avoid real-time flicker repeatedly clearing historical crossover points.
+var int confirmedZeroSide = na
+var int pendingZeroSide = 0
+var int pendingZeroBars = 0
+var float[] pendingZoneLows = array.new_float()
+var float[] pendingZoneHighs = array.new_float()
+var int[] pendingZoneBars = array.new_int()
+var float[] pendingCrossValues = array.new_float()
+var float[] pendingCrossY = array.new_float()
+var int[] pendingCrossTimes = array.new_int()
+var float[] pendingCrossPrices = array.new_float()
+var int[] pendingCrossBarIndices = array.new_int()
+
+bool zeroUp = false
+bool zeroDown = false
+if barstate.isconfirmed and not na(outMacD)
+    int currentZeroSide = outMacD > 0 ? 1 : outMacD < 0 ? -1 : nz(confirmedZeroSide, 0)
+    if na(confirmedZeroSide)
+        confirmedZeroSide := currentZeroSide
+    else if currentZeroSide == confirmedZeroSide or currentZeroSide == 0
+        // Return to the original side within the allowed number of bars: cancel the candidate breakout, keep all accumulated data from the original range.
+        pendingZeroSide := 0
+        pendingZeroBars := 0
+        array.clear(pendingZoneLows)
+        array.clear(pendingZoneHighs)
+        array.clear(pendingZoneBars)
+        array.clear(pendingCrossValues)
+        array.clear(pendingCrossY)
+        array.clear(pendingCrossTimes)
+        array.clear(pendingCrossPrices)
+        array.clear(pendingCrossBarIndices)
+    else
+        if pendingZeroSide != currentZeroSide
+            pendingZeroSide := currentZeroSide
+            pendingZeroBars := 0
+        pendingZeroBars += 1
+        if pendingZeroBars > zeroBreakConfirmBars
+            zeroUp := currentZeroSide == 1
+            zeroDown := currentZeroSide == -1
+            confirmedZeroSide := currentZeroSide
+            pendingZeroSide := 0
+            pendingZeroBars := 0
+        else
+            // Candidate bars before a true breakout are first stored temporarily, filled back in after confirmation, so no crossover points or price bars are lost.
+            array.push(pendingZoneLows, low)
+            array.push(pendingZoneHighs, high)
+            array.push(pendingZoneBars, bar_index)
+            bool candidateCross = currentZeroSide == 1 ? redCross : greenCross
+            if candidateCross
+                array.push(pendingCrossValues, outMacD)
+                array.push(pendingCrossY, outSignal)
+                array.push(pendingCrossTimes, time)
+                array.push(pendingCrossPrices, currentZeroSide == 1 ? high : low)
+                array.push(pendingCrossBarIndices, bar_index)
+
+
+
+//==================================================
+
+// 11. Crossover-Point Data Storage
+
+//==================================================
+
+
+
+// Green dots: negative range
+
+var array<float> greenValues = array.new_float()
+
+var array<float> greenY = array.new_float()
+
+var array<int> greenTimes = array.new_int()
+var array<float> greenPrice = array.new_float()
+var array<int> greenBarIndices = array.new_int()
+
+
+
+// Red dots: positive range
+
+var array<float> redValues = array.new_float()
+
+var array<float> redY = array.new_float()
+
+var array<int> redTimes = array.new_int()
+var array<float> redPrice = array.new_float()
+var array<int> redBarIndices = array.new_int()
+
+// Real-time mode: Each range keeps only one set of "provisional" Point 1 / Point 2 labels.
+// Remove the provisional labels after the range ends, then draw the confirmed result using the original similarity logic.
+var label provisionalGreen1 = na
+var label provisionalGreen2 = na
+var label provisionalRed1 = na
+var label provisionalRed2 = na
+var label provisionalBottomPattern = na
+var label provisionalTopPattern = na
+// Provisional patterns that have already formed: even if later replaced by a new extreme, also leave a historical position.
+var label[] historicalProvisionalLabels = array.new_label()
+var string[] historicalProvisionalKeys = array.new_string()
+var label[] pendingBottomHistoryLabels = array.new_label()
+var float[] pendingBottomHistoryExtremes = array.new_float()
+var label[] pendingTopHistoryLabels = array.new_label()
+var float[] pendingTopHistoryExtremes = array.new_float()
+var float currentBottomPatternExtreme = na
+var float currentTopPatternExtreme = na
+var bool bottomYaoCompleted = false
+var bool topYaoCompleted = false
+var box[] historicalTentativeMainBoxes = array.new_box()
+var box[] historicalTentativeMacdBoxes = array.new_box()
+var bool[] historicalTentativeActive = array.new_bool()
+var bool[] historicalTentativeTops = array.new_bool()
+var float[] historicalTentativeThresholds = array.new_float()
+var int[] invalidHistoryStarts = array.new_int()
+var int topTentativeStopTime = na
+var int bottomTentativeStopTime = na
+// V82: On the first cross of the zero line, first preview a double top / double bottom, keep the original 7-bar false-breakout filter.
+// 7 bars, return to the original side, restore the provisional labels and keep accumulating; real confirmation is still done by zeroUp / zeroDown.
+if barstate.isconfirmed
+    if not na(provisionalTopPattern)
+        bool waitingTopConfirm = pendingZeroSide == -1 and pendingZeroBars > 0
+        int barsLeft = math.max(1, zeroBreakConfirmBars - pendingZeroBars + 1)
+        label.set_text(provisionalTopPattern, waitingTopConfirm ? "Double Top | Pending confirmation " + str.tostring(barsLeft) : "Provisional Double Top")
+        label.set_color(provisionalTopPattern, color.new(color.red, waitingTopConfirm ? 0 : 15))
+    if not na(provisionalBottomPattern)
+        bool waitingBottomConfirm = pendingZeroSide == 1 and pendingZeroBars > 0
+        int barsLeft = math.max(1, zeroBreakConfirmBars - pendingZeroBars + 1)
+        label.set_text(provisionalBottomPattern, waitingBottomConfirm ? "Double Bottom | Pending confirmation " + str.tostring(barsLeft) : "Provisional Double Bottom")
+        label.set_color(provisionalBottomPattern, color.new(color.green, waitingBottomConfirm ? 0 : 15))
+archiveProvisionalPattern(label existing, bool isTop, bool preserve, int stopTime) =>
+    if not na(existing)
+        string key = (isTop ? "T:" : "B:") + str.tostring(label.get_x(existing))
+        if preserve and not array.includes(historicalProvisionalKeys, key)
+            label.set_text(existing, isTop ? "Historical Invalidated Double Top Position" : "Historical Invalidated Double Bottom Position")
+            label.set_color(existing, color.new(isTop ? color.red : color.green, 50))
+            label.set_size(existing, size.small)
+            // The historical label uses the more extreme of the two MACD crossover points of the original provisional double top / double bottom pattern as its threshold.
+            label.set_color(existing, color.new(isTop ? color.red : color.green, 100))
+            label.set_textcolor(existing, color.new(color.white, 100))
+            if isTop
+                array.push(pendingTopHistoryLabels, existing)
+                array.push(pendingTopHistoryExtremes, currentTopPatternExtreme)
+            else
+                array.push(pendingBottomHistoryLabels, existing)
+                array.push(pendingBottomHistoryExtremes, currentBottomPatternExtreme)
+            array.push(historicalProvisionalLabels, existing)
+            array.push(historicalProvisionalKeys, key)
+            int startTime = label.get_x(existing)
+            int rightTime = na(stopTime) ? time : stopTime
+            if rightTime > startTime
+                color shade = color.new(isTop ? color.yellow : color.purple, 94)
+                string historyText = isTop ? "Historical\nInvalidated\nDouble\nTop\nPosition" : "Historical\nInvalidated\nDouble\nBottom\nPosition"
+                // A completed historical segment can be deleted or corrected; no border is drawn on the main chart.
+                box mainBox = highlightPane != "MACD sub-chart" ? box.new(left=startTime, top=high, right=rightTime, bottom=low, xloc=xloc.bar_time, bgcolor=shade, border_color=color.new(color.white, 100), border_width=0, text=historyText, text_size=size.small, text_color=color.new(color.white, 20), text_halign=text.align_right, text_valign=text.align_center, force_overlay=true) : na
+                box macdBox = highlightPane != "Candlestick main chart" ? box.new(left=startTime, top=math.max(0.0, label.get_y(existing)), right=rightTime, bottom=math.min(0.0, label.get_y(existing)), xloc=xloc.bar_time, bgcolor=shade, border_color=color.new(isTop ? color.yellow : color.purple, 45), border_width=1, text=historyText, text_size=size.small, text_color=color.new(color.white, 20), text_halign=text.align_right, text_valign=text.align_center) : na
+                array.push(historicalTentativeMainBoxes, mainBox)
+                array.push(historicalTentativeMacdBoxes, macdBox)
+                array.push(historicalTentativeActive, na(stopTime))
+                array.push(historicalTentativeTops, isTop)
+                array.push(historicalTentativeThresholds, isTop ? currentTopPatternExtreme : currentBottomPatternExtreme)
+                if array.size(historicalTentativeActive) > 8
+                    box oldMain = array.shift(historicalTentativeMainBoxes)
+                    box oldMacd = array.shift(historicalTentativeMacdBoxes)
+                    array.shift(historicalTentativeActive)
+                    array.shift(historicalTentativeTops)
+                    array.shift(historicalTentativeThresholds)
+                    if not na(oldMain)
+                        box.delete(oldMain)
+                    if not na(oldMacd)
+                        box.delete(oldMacd)
+            if array.size(historicalProvisionalLabels) > 100
+                label expiredLabel = array.shift(historicalProvisionalLabels)
+                int pendingIndex = array.indexof(pendingBottomHistoryLabels, expiredLabel)
+                if pendingIndex >= 0
+                    array.remove(pendingBottomHistoryLabels, pendingIndex)
+                    array.remove(pendingBottomHistoryExtremes, pendingIndex)
+                int pendingTopIndex = array.indexof(pendingTopHistoryLabels, expiredLabel)
+                if pendingTopIndex >= 0
+                    array.remove(pendingTopHistoryLabels, pendingTopIndex)
+                    array.remove(pendingTopHistoryExtremes, pendingTopIndex)
+                label.delete(expiredLabel)
+                array.shift(historicalProvisionalKeys)
+        else
+            label.delete(existing)
+    true
+
+// When a pattern has been confirmed from provisional to a confirmed double top / double bottom, keep only the confirmed label.
+// Do not delete the old pale background; Historical labels must not reappear because of a larger extreme in future.
+suppressConfirmedHistory(int confirmedTime, bool isTop) =>
+    // A pale invalidated zone is an independent historical record, unaffected by confirmed-pattern confirmation; only handle duplicate standalone labels.
+    if not na(confirmedTime) and array.size(historicalProvisionalLabels) > 0
+        int historyCount = array.size(historicalProvisionalLabels)
+        for offset = 0 to historyCount - 1
+            int j = historyCount - 1 - offset
+            label oldLabel = array.get(historicalProvisionalLabels, j)
+            string expectedKey = (isTop ? "T:" : "B:") + str.tostring(confirmedTime)
+            if array.get(historicalProvisionalKeys, j) == expectedKey
+                int bottomIndex = array.indexof(pendingBottomHistoryLabels, oldLabel)
+                if bottomIndex >= 0
+                    array.remove(pendingBottomHistoryLabels, bottomIndex)
+                    array.remove(pendingBottomHistoryExtremes, bottomIndex)
+                int topIndex = array.indexof(pendingTopHistoryLabels, oldLabel)
+                if topIndex >= 0
+                    array.remove(pendingTopHistoryLabels, topIndex)
+                    array.remove(pendingTopHistoryExtremes, topIndex)
+                label.delete(oldLabel)
+                array.remove(historicalProvisionalLabels, j)
+                array.remove(historicalProvisionalKeys, j)
+    true
+
+// When MACD is formally confirmed at the zero line, A historical block that did not break through the original double top / double bottom MACD extreme does not stand.
+pruneUnbrokenHistory(bool isTop, int zoneFirstTime, array<float> values, array<int> times) =>
+    if not na(zoneFirstTime) and array.size(historicalTentativeTops) > 0
+        int historyCount = array.size(historicalTentativeTops)
+        for offset = 0 to historyCount - 1
+            int j = historyCount - 1 - offset
+            box mainBox = array.get(historicalTentativeMainBoxes, j)
+            box macdBox = array.get(historicalTentativeMacdBoxes, j)
+            int startTime = not na(mainBox) ? box.get_left(mainBox) : not na(macdBox) ? box.get_left(macdBox) : na
+            if array.get(historicalTentativeTops, j) == isTop and not na(startTime) and startTime >= zoneFirstTime
+                float threshold = array.get(historicalTentativeThresholds, j)
+                bool passedExtreme = false
+                if not na(threshold) and array.size(values) > 0
+                    for k = 0 to array.size(values) - 1
+                        if array.get(times, k) > startTime
+                            float candidate = array.get(values, k)
+                            if (isTop and candidate > threshold) or (not isTop and candidate < threshold)
+                                passedExtreme := true
+                                break
+                if not passedExtreme
+                    array.push(invalidHistoryStarts, startTime)
+                    if not na(mainBox)
+                        box.delete(mainBox)
+                    if not na(macdBox)
+                        box.delete(macdBox)
+                    array.remove(historicalTentativeMainBoxes, j)
+                    array.remove(historicalTentativeMacdBoxes, j)
+                    array.remove(historicalTentativeActive, j)
+                    array.remove(historicalTentativeTops, j)
+                    array.remove(historicalTentativeThresholds, j)
+                    string historyKey = (isTop ? "T:" : "B:") + str.tostring(startTime)
+                    int labelIndex = array.indexof(historicalProvisionalKeys, historyKey)
+                    if labelIndex >= 0
+                        label oldLabel = array.remove(historicalProvisionalLabels, labelIndex)
+                        array.remove(historicalProvisionalKeys, labelIndex)
+                        int pendingIndex = isTop ? array.indexof(pendingTopHistoryLabels, oldLabel) : array.indexof(pendingBottomHistoryLabels, oldLabel)
+                        if pendingIndex >= 0
+                            if isTop
+                                array.remove(pendingTopHistoryLabels, pendingIndex)
+                                array.remove(pendingTopHistoryExtremes, pendingIndex)
+                            else
+                                array.remove(pendingBottomHistoryLabels, pendingIndex)
+                                array.remove(pendingBottomHistoryExtremes, pendingIndex)
+                        label.delete(oldLabel)
+    true
+var line provisionalBottomPatternLine = na
+var line provisionalTopPatternLine = na
+// A candidate pattern ends at the first opposite crossover point on the original side, or when it touches the zero line; Historical provisional backgrounds must not cross the zero line.
+if barstate.isconfirmed
+    if not na(provisionalTopPattern) and na(topTentativeStopTime) and (greenCross or outMacD <= 0)
+        topTentativeStopTime := time
+    if not na(provisionalBottomPattern) and na(bottomTentativeStopTime) and (redCross or outMacD >= 0)
+        bottomTentativeStopTime := time
+// Bright-blue horizontal lines on the price main chart: FIBO 0.118, 0.242, 0.382, 0.5 four levels.
+// Provisional and latest confirmed groups extend left by a fixed amount (default 15), Earlier confirmed historical groups keep extending to the right.
+// Bright blue (#4687FF) is distinct from FIBO's existing grey, orange, purple, yellow, magenta, green and aqua.
+color priceGuideColor = color.rgb(70, 135, 255)
+var line provisionalBottomPriceLine = na
+var line provisionalBottomPriceLine242 = na
+var line provisionalBottomPriceLine382 = na
+var line provisionalBottomPriceLine500 = na
+var line[] confirmedBottomPriceLines = array.new_line()
+var line provisionalTopPriceLine = na
+var line provisionalTopPriceLine242 = na
+var line provisionalTopPriceLine382 = na
+var line provisionalTopPriceLine500 = na
+var line[] confirmedTopPriceLines = array.new_line()
+
+max_bars_back(open, 5000)
+max_bars_back(high, 5000)
+max_bars_back(low, 5000)
+
+getAnchorOpen(int anchorBar) =>
+    int offset = bar_index - anchorBar
+    offset >= 0 and offset < 5000 ? open[offset] : na
+
+var bool zoneStarted = false
+// Record the background boxes of the current positive and negative ranges separately; Clear the count when switching back to a new range in the same direction, Historical boxes are kept.
+var box[] topCurrentZoneBoxes = array.new_box()
+var box[] bottomCurrentZoneBoxes = array.new_box()
+// Must be declared before the zero-line range reset logic, otherwise Pine reports Undeclared identifier.
+var box[] topCurrentZoneTwinBoxes = array.new_box()
+var box[] bottomCurrentZoneTwinBoxes = array.new_box()
+
+// Mode B: Record every bar in this zero-line range
+var array<float> zoneLows = array.new_float()
+var array<float> zoneHighs = array.new_float()
+var array<int> zoneBars = array.new_int()
+
+// Mode A: Record confirmed swing turning points
+var array<float> swingLows = array.new_float()
+var array<int> swingLowBars = array.new_int()
+var array<float> swingHighs = array.new_float()
+var array<int> swingHighBars = array.new_int()
+float confirmedSwingLow = ta.pivotlow(low, swingStrength, swingStrength)
+float confirmedSwingHigh = ta.pivothigh(high, swingStrength, swingStrength)
+if not na(confirmedSwingLow)
+    array.push(swingLows, confirmedSwingLow)
+    array.push(swingLowBars, bar_index - swingStrength)
+if not na(confirmedSwingHigh)
+    array.push(swingHighs, confirmedSwingHigh)
+    array.push(swingHighBars, bar_index - swingStrength)
+
+
+
+//==================================================
+
+// 12. Range End: Find Double Tops and Double Bottoms
+
+//==================================================
+
+
+
+if barstate.isconfirmed
+
+
+
+    //==============================================
+
+    // A. Negative range ends: MACD breaks up through 0
+
+    // Lowest green dot = Point 1
+
+    // First green dot to the right = Point 2
+
+    // If conditions are met: show a merged Double Bottom
+
+    // If conditions are not met: keep Point 1 and Point 2
+
+    //==============================================
+
+
+
+    if zeroUp and zoneStarted
+
+
+
+        int greenSize = array.size(greenValues)
+
+
+
+        if greenSize > 0
+
+
+
+            // Keep the original "provisional double bottom -> confirmed double bottom" pairing; Only use the extreme Point 1 when there is no qualifying pattern.
+            int confirmedBottomPair = findRecentSimilarPair(greenValues)
+            int bestGreenIndex = not na(confirmedBottomPair) ? confirmedBottomPair : selectCrossoverPair(greenValues, false)
+
+
+
+            // Point 2: select the first green dot to the right of Point 1
+
+            if bestGreenIndex + 1 < greenSize
+
+
+
+                int secondIndex = bestGreenIndex + 1
+
+                // Find LL to the left from Point 2: A=most recently confirmed swing low; B=lowest price within the range
+                int secondBar = array.get(greenBarIndices, secondIndex)
+                int llBar = na
+                float llPrice = na
+                if llhhMode == "Most recent swing turning point"
+                    int pivotCount = array.size(swingLowBars)
+                    if pivotCount > 0
+                        // Pine's for step must be a positive number; use offset to index backwards from new to old
+                        for offset = 0 to pivotCount - 1
+                            int j = pivotCount - 1 - offset
+                            int candidateBar = array.get(swingLowBars, j)
+                            if candidateBar <= secondBar
+                                llBar := candidateBar
+                                llPrice := array.get(swingLows, j)
+                                break
+                else
+                    int zoneCount = array.size(zoneBars)
+                    int targetPos = na
+                    if zoneCount > 0
+                        for j = 0 to zoneCount - 1
+                            if array.get(zoneBars, j) == secondBar
+                                targetPos := j
+                                break
+                    if not na(targetPos)
+                        llPrice := array.get(zoneLows, 0)
+                        llBar := array.get(zoneBars, 0)
+                        for j = 1 to targetPos
+                            if array.get(zoneLows, j) < llPrice
+                                llPrice := array.get(zoneLows, j)
+                                llBar := array.get(zoneBars, j)
+                if not na(llBar)
+                    label.new(x=llBar, y=llPrice, text="LL", xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small, force_overlay=true)
+
+                // Between Point 1 (LL) and Point 2, find the highest price and mark HH
+                int firstBar = array.get(greenBarIndices, bestGreenIndex)
+                int zoneCountBetween = array.size(zoneBars)
+                int betweenHHBar = na
+                float betweenHHPrice = na
+                if zoneCountBetween > 0
+                    for k = 0 to zoneCountBetween - 1
+                        int candidateBar = array.get(zoneBars, k)
+                        if candidateBar >= firstBar and candidateBar <= secondBar
+                            float candidateHigh = array.get(zoneHighs, k)
+                            if na(betweenHHPrice) or candidateHigh > betweenHHPrice
+                                betweenHHPrice := candidateHigh
+                                betweenHHBar := candidateBar
+                if not na(betweenHHBar)
+                    label.new(x=betweenHHBar, y=betweenHHPrice, text="HH", xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small, force_overlay=true)
+                if not na(llBar) and not na(betweenHHPrice) and betweenHHPrice > llPrice
+                    float guideRange = betweenHHPrice - llPrice
+                    // A new confirmed group is formed: move the previous group in the same direction back from the left to the right, historical groups unchanged.
+                    int previousCount = array.size(confirmedBottomPriceLines)
+                    if previousCount >= 4
+                        for j = previousCount - 4 to previousCount - 1
+                            line oldGuide = array.get(confirmedBottomPriceLines, j)
+                            int oldAnchor = line.get_x2(oldGuide)
+                            line.set_x1(oldGuide, oldAnchor)
+                            line.set_x2(oldGuide, oldAnchor + priceGuideBars)
+                    for ratio in array.from(0.118, 0.242, 0.382, 0.5)
+                        float guidePrice = llPrice + guideRange * ratio
+                        line guideLine = line.new(x1=math.max(0, llBar - priceGuideBars), y1=guidePrice, x2=llBar, y2=guidePrice, xloc=xloc.bar_index, extend=extend.none, color=priceGuideColor, width=1, force_overlay=true)
+                        array.push(confirmedBottomPriceLines, guideLine)
+                    while array.size(confirmedBottomPriceLines) > 20
+                        line.delete(array.shift(confirmedBottomPriceLines))
+
+                // MACD negative-range FIBO: LL = 0, HH = 1
+                // Use the LL price found as 0, use the highest price HH between the two points as 1
+                if showAllFibo and showBearFibo and upFiboCount > 0 and not na(llPrice) and not na(betweenHHPrice) and betweenHHPrice > llPrice
+                    // Move the previous group into history, Keep the most recent upFiboCount groups (including the new group about to be created).
+                    int previousSize = array.size(autoFiboLines)
+                    if previousSize > 0
+                        array.push(upHistorySizes, previousSize)
+                        for oldIndex = 0 to previousSize - 1
+                            array.push(upHistoryLines, array.get(autoFiboLines, oldIndex))
+                            array.push(upHistoryLabels, array.get(autoFiboLabels, oldIndex))
+                    while array.size(upHistorySizes) >= upFiboCount
+                        int oldestSize = array.shift(upHistorySizes)
+                        for oldIndex = 0 to oldestSize - 1
+                            line oldLn = array.shift(upHistoryLines)
+                            unwatchFibo(oldLn)
+                            line.delete(oldLn)
+                            label.delete(array.shift(upHistoryLabels))
+                    array.clear(autoFiboLines)
+                    array.clear(autoFiboLabels)
+                    array.clear(autoFiboRatios)
+                    array.clear(autoFiboLineColors)
+                    array.clear(autoFiboLabelColors)
+                    activeFiboBase := llPrice
+                    activeFiboRange := betweenHHPrice - llPrice
+                    maxFiboReached := 1.0
+                    lastFiboAlerted := 1.0
+
+                    float fiboRange = betweenHHPrice - llPrice
+                    float fibo0 = llPrice
+                    float fibo236 = llPrice + fiboRange * 0.236
+                    float fibo382 = llPrice + fiboRange * 0.382
+                    float fibo500 = llPrice + fiboRange * 0.5
+                    float fibo618 = llPrice + fiboRange * 0.618
+                    float fibo786 = llPrice + fiboRange * 0.786
+                    float fibo1 = betweenHHPrice
+                    float fibo1382 = llPrice + fiboRange * 1.382
+                    float fibo1618 = llPrice + fiboRange * 1.618
+                    float fibo2 = llPrice + fiboRange * 2.0
+                    float fibo3 = llPrice + fiboRange * 3.0
+                    float fibo4 = llPrice + fiboRange * 4.0
+                    float fibo5 = llPrice + fiboRange * 5.0
+                    float fibo6 = llPrice + fiboRange * 6.0
+                    float fibo2382 = llPrice + fiboRange * 2.382
+                    float fibo2618 = llPrice + fiboRange * 2.618
+                    float fibo3382 = llPrice + fiboRange * 3.382
+                    float fibo3618 = llPrice + fiboRange * 3.618
+                    float fibo0242 = llPrice + fiboRange * 0.242
+                    float fibo0702 = llPrice + fiboRange * 0.702
+                    float fibo0886 = llPrice + fiboRange * 0.886
+                    float fibo1124 = llPrice + fiboRange * 1.24
+                    float fibo0118 = llPrice + fiboRange * 0.118
+                    float fibo4382 = llPrice + fiboRange * 4.382
+                    float fibo4618 = llPrice + fiboRange * 4.618
+                    float fibo5382 = llPrice + fiboRange * 5.382
+                    float fibo6382 = llPrice + fiboRange * 6.382
+                    float fibo6618 = llPrice + fiboRange * 6.618
+
+                    if showFibo0
+                        line fibLine_fibo0 = line.new(x1=llBar, y1=fibo0, x2=secondBar + fiboExtendBars, y2=fibo0, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 15), width=1, force_overlay=true)
+                        label fibLabel_fibo0 = label.new(x=secondBar + fiboExtendBars, y=fibo0, text=fiboPriceLabel("0 (LL)", fibo0), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo0)
+                        array.push(autoFiboLabels, fibLabel_fibo0)
+                        array.push(autoFiboRatios, 0.0)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    if showFibo236
+                        line fibLine_fibo236 = line.new(x1=llBar, y1=fibo236, x2=secondBar + fiboExtendBars, y2=fibo236, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 20), style=line.style_dotted, force_overlay=true)
+                        label fibLabel_fibo236 = label.new(x=secondBar + fiboExtendBars, y=fibo236, text=fiboPriceLabel("0.236", fibo236), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo236)
+                        array.push(autoFiboLabels, fibLabel_fibo236)
+                        array.push(autoFiboRatios, 0.236)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+                    if showFibo382
+                        line fibLine_fibo382 = line.new(x1=llBar, y1=fibo382, x2=secondBar + fiboExtendBars, y2=fibo382, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.orange, 0), style=line.style_dotted, force_overlay=true)
+                        label fibLabel_fibo382 = label.new(x=secondBar + fiboExtendBars, y=fibo382, text=fiboPriceLabel("0.382", fibo382), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.orange, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo382)
+                        array.push(autoFiboLabels, fibLabel_fibo382)
+                        array.push(autoFiboRatios, 0.382)
+                        array.push(autoFiboLineColors, color.orange)
+                        array.push(autoFiboLabelColors, color.orange)
+                    if showFibo500
+                        line fibLine_fibo500 = line.new(x1=llBar, y1=fibo500, x2=secondBar + fiboExtendBars, y2=fibo500, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.orange, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo500 = label.new(x=secondBar + fiboExtendBars, y=fibo500, text=fiboPriceLabel("0.5", fibo500), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.orange, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo500)
+                        array.push(autoFiboLabels, fibLabel_fibo500)
+                        array.push(autoFiboRatios, 0.5)
+                        array.push(autoFiboLineColors, color.orange)
+                        array.push(autoFiboLabelColors, color.orange)
+                    if showFibo618
+                        line fibLine_fibo618 = line.new(x1=llBar, y1=fibo618, x2=secondBar + fiboExtendBars, y2=fibo618, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.orange, 0), style=line.style_dotted, force_overlay=true)
+                        label fibLabel_fibo618 = label.new(x=secondBar + fiboExtendBars, y=fibo618, text=fiboPriceLabel("0.618", fibo618), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.orange, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo618)
+                        array.push(autoFiboLabels, fibLabel_fibo618)
+                        array.push(autoFiboRatios, 0.618)
+                        array.push(autoFiboLineColors, color.orange)
+                        array.push(autoFiboLabelColors, color.orange)
+                    if showFibo786
+                        line fibLine_fibo786 = line.new(x1=llBar, y1=fibo786, x2=secondBar + fiboExtendBars, y2=fibo786, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 20), style=line.style_dotted, force_overlay=true)
+                        label fibLabel_fibo786 = label.new(x=secondBar + fiboExtendBars, y=fibo786, text=fiboPriceLabel("0.786", fibo786), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo786)
+                        array.push(autoFiboLabels, fibLabel_fibo786)
+                        array.push(autoFiboRatios, 0.786)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+                    if showFibo1
+                        line fibLine_fibo1 = line.new(x1=llBar, y1=fibo1, x2=secondBar + fiboExtendBars, y2=fibo1, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.red, 0), width=2, force_overlay=true)
+                        label fibLabel_fibo1 = label.new(x=secondBar + fiboExtendBars, y=fibo1, text=fiboPriceLabel("1 (HH)", fibo1), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.red, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo1)
+                        array.push(autoFiboLabels, fibLabel_fibo1)
+                        array.push(autoFiboRatios, 1.0)
+                        array.push(autoFiboLineColors, color.red)
+                        array.push(autoFiboLabelColors, color.red)
+                    if showFibo1382
+                        line fibLine_fibo1382 = line.new(x1=llBar, y1=fibo1382, x2=secondBar + fiboExtendBars, y2=fibo1382, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.yellow, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo1382 = label.new(x=secondBar + fiboExtendBars, y=fibo1382, text=fiboPriceLabel("1.382", fibo1382), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.yellow, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo1382)
+                        array.push(autoFiboLabels, fibLabel_fibo1382)
+                        array.push(autoFiboRatios, 1.382)
+                        array.push(autoFiboLineColors, color.yellow)
+                        array.push(autoFiboLabelColors, color.yellow)
+                    if showFibo1618
+                        line fibLine_fibo1618 = line.new(x1=llBar, y1=fibo1618, x2=secondBar + fiboExtendBars, y2=fibo1618, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.fuchsia, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo1618 = label.new(x=secondBar + fiboExtendBars, y=fibo1618, text=fiboPriceLabel("1.618", fibo1618), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.fuchsia, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo1618)
+                        array.push(autoFiboLabels, fibLabel_fibo1618)
+                        array.push(autoFiboRatios, 1.618)
+                        array.push(autoFiboLineColors, color.fuchsia)
+                        array.push(autoFiboLabelColors, color.fuchsia)
+                    if showFibo2
+                        line fibLine_fibo2 = line.new(x1=llBar, y1=fibo2, x2=secondBar + fiboExtendBars, y2=fibo2, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.teal, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo2 = label.new(x=secondBar + fiboExtendBars, y=fibo2, text=fiboPriceLabel("2", fibo2), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.teal, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo2)
+                        array.push(autoFiboLabels, fibLabel_fibo2)
+                        array.push(autoFiboRatios, 2.0)
+                        array.push(autoFiboLineColors, color.teal)
+                        array.push(autoFiboLabelColors, color.teal)
+                    if showFibo3
+                        line fibLine_fibo3 = line.new(x1=llBar, y1=fibo3, x2=secondBar + fiboExtendBars, y2=fibo3, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.aqua, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo3 = label.new(x=secondBar + fiboExtendBars, y=fibo3, text=fiboPriceLabel("3", fibo3), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.aqua, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo3)
+                        array.push(autoFiboLabels, fibLabel_fibo3)
+                        array.push(autoFiboRatios, 3.0)
+                        array.push(autoFiboLineColors, color.aqua)
+                        array.push(autoFiboLabelColors, color.aqua)
+                    if showFibo4
+                        line fibLine_fibo4 = line.new(x1=llBar, y1=fibo4, x2=secondBar + fiboExtendBars, y2=fibo4, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.aqua, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo4 = label.new(x=secondBar + fiboExtendBars, y=fibo4, text=fiboPriceLabel("4", fibo4), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.aqua, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo4)
+                        array.push(autoFiboLabels, fibLabel_fibo4)
+                        array.push(autoFiboRatios, 4.0)
+                        array.push(autoFiboLineColors, color.aqua)
+                        array.push(autoFiboLabelColors, color.aqua)
+                    if showFibo5
+                        line fibLine_fibo5 = line.new(x1=llBar, y1=fibo5, x2=secondBar + fiboExtendBars, y2=fibo5, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.aqua, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo5 = label.new(x=secondBar + fiboExtendBars, y=fibo5, text=fiboPriceLabel("5", fibo5), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.aqua, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo5)
+                        array.push(autoFiboLabels, fibLabel_fibo5)
+                        array.push(autoFiboRatios, 5.0)
+                        array.push(autoFiboLineColors, color.aqua)
+                        array.push(autoFiboLabelColors, color.aqua)
+                    if showFibo6
+                        line fibLine_fibo6 = line.new(x1=llBar, y1=fibo6, x2=secondBar + fiboExtendBars, y2=fibo6, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.aqua, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo6 = label.new(x=secondBar + fiboExtendBars, y=fibo6, text=fiboPriceLabel("6", fibo6), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.aqua, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo6)
+                        array.push(autoFiboLabels, fibLabel_fibo6)
+                        array.push(autoFiboRatios, 6.0)
+                        array.push(autoFiboLineColors, color.aqua)
+                        array.push(autoFiboLabelColors, color.aqua)
+                    if showFibo2382
+                        line fibLine_fibo2382 = line.new(x1=llBar, y1=fibo2382, x2=secondBar + fiboExtendBars, y2=fibo2382, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo2382 = label.new(x=secondBar + fiboExtendBars, y=fibo2382, text=fiboPriceLabel("2.382", fibo2382), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.green, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo2382)
+                        array.push(autoFiboLabels, fibLabel_fibo2382)
+                        array.push(autoFiboRatios, 2.382)
+                        array.push(autoFiboLineColors, color.green)
+                        array.push(autoFiboLabelColors, color.green)
+                    if showFibo2618
+                        line fibLine_fibo2618 = line.new(x1=llBar, y1=fibo2618, x2=secondBar + fiboExtendBars, y2=fibo2618, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo2618 = label.new(x=secondBar + fiboExtendBars, y=fibo2618, text=fiboPriceLabel("2.618", fibo2618), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.green, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo2618)
+                        array.push(autoFiboLabels, fibLabel_fibo2618)
+                        array.push(autoFiboRatios, 2.618)
+                        array.push(autoFiboLineColors, color.green)
+                        array.push(autoFiboLabelColors, color.green)
+                    if showFibo3382
+                        line fibLine_fibo3382 = line.new(x1=llBar, y1=fibo3382, x2=secondBar + fiboExtendBars, y2=fibo3382, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.aqua, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo3382 = label.new(x=secondBar + fiboExtendBars, y=fibo3382, text=fiboPriceLabel("3.382", fibo3382), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.aqua, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo3382)
+                        array.push(autoFiboLabels, fibLabel_fibo3382)
+                        array.push(autoFiboRatios, 3.382)
+                        array.push(autoFiboLineColors, color.aqua)
+                        array.push(autoFiboLabelColors, color.aqua)
+                    if showFibo3618
+                        line fibLine_fibo3618 = line.new(x1=llBar, y1=fibo3618, x2=secondBar + fiboExtendBars, y2=fibo3618, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.aqua, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo3618 = label.new(x=secondBar + fiboExtendBars, y=fibo3618, text=fiboPriceLabel("3.618", fibo3618), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.aqua, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo3618)
+                        array.push(autoFiboLabels, fibLabel_fibo3618)
+                        array.push(autoFiboRatios, 3.618)
+                        array.push(autoFiboLineColors, color.aqua)
+                        array.push(autoFiboLabelColors, color.aqua)
+                    if showFibo0242
+                        line fibLine_fibo0242 = line.new(x1=llBar, y1=fibo0242, x2=secondBar + fiboExtendBars, y2=fibo0242, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo0242 = label.new(x=secondBar + fiboExtendBars, y=fibo0242, text=fiboPriceLabel("0.242", fibo0242), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo0242)
+                        array.push(autoFiboLabels, fibLabel_fibo0242)
+                        array.push(autoFiboRatios, 0.242)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    if showFibo0702
+                        line fibLine_fibo0702 = line.new(x1=llBar, y1=fibo0702, x2=secondBar + fiboExtendBars, y2=fibo0702, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.fuchsia, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo0702 = label.new(x=secondBar + fiboExtendBars, y=fibo0702, text=fiboPriceLabel("0.702", fibo0702), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.fuchsia, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo0702)
+                        array.push(autoFiboLabels, fibLabel_fibo0702)
+                        array.push(autoFiboRatios, 0.702)
+                        array.push(autoFiboLineColors, color.fuchsia)
+                        array.push(autoFiboLabelColors, color.fuchsia)
+
+                    if showFibo0886
+                        line fibLine_fibo0886 = line.new(x1=llBar, y1=fibo0886, x2=secondBar + fiboExtendBars, y2=fibo0886, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo0886 = label.new(x=secondBar + fiboExtendBars, y=fibo0886, text=fiboPriceLabel("0.886", fibo0886), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo0886)
+                        array.push(autoFiboLabels, fibLabel_fibo0886)
+                        array.push(autoFiboRatios, 0.886)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    if showFibo1124
+                        line fibLine_fibo1124 = line.new(x1=llBar, y1=fibo1124, x2=secondBar + fiboExtendBars, y2=fibo1124, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.purple, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo1124 = label.new(x=secondBar + fiboExtendBars, y=fibo1124, text=fiboPriceLabel("1.24", fibo1124), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.purple, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo1124)
+                        array.push(autoFiboLabels, fibLabel_fibo1124)
+                        array.push(autoFiboRatios, 1.24)
+                        array.push(autoFiboLineColors, color.purple)
+                        array.push(autoFiboLabelColors, color.purple)
+
+                    if showFibo0118
+                        line fibLine_fibo0118 = line.new(x1=llBar, y1=fibo0118, x2=secondBar + fiboExtendBars, y2=fibo0118, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo0118 = label.new(x=secondBar + fiboExtendBars, y=fibo0118, text=fiboPriceLabel("0.118", fibo0118), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo0118)
+                        array.push(autoFiboLabels, fibLabel_fibo0118)
+                        array.push(autoFiboRatios, 0.118)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    if showFibo4382
+                        line fibLine_fibo4382 = line.new(x1=llBar, y1=fibo4382, x2=secondBar + fiboExtendBars, y2=fibo4382, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo4382 = label.new(x=secondBar + fiboExtendBars, y=fibo4382, text=fiboPriceLabel("4.382", fibo4382), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo4382)
+                        array.push(autoFiboLabels, fibLabel_fibo4382)
+                        array.push(autoFiboRatios, 4.382)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    if showFibo4618
+                        line fibLine_fibo4618 = line.new(x1=llBar, y1=fibo4618, x2=secondBar + fiboExtendBars, y2=fibo4618, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo4618 = label.new(x=secondBar + fiboExtendBars, y=fibo4618, text=fiboPriceLabel("4.618", fibo4618), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo4618)
+                        array.push(autoFiboLabels, fibLabel_fibo4618)
+                        array.push(autoFiboRatios, 4.618)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    if showFibo5382
+                        line fibLine_fibo5382 = line.new(x1=llBar, y1=fibo5382, x2=secondBar + fiboExtendBars, y2=fibo5382, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo5382 = label.new(x=secondBar + fiboExtendBars, y=fibo5382, text=fiboPriceLabel("5.382", fibo5382), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo5382)
+                        array.push(autoFiboLabels, fibLabel_fibo5382)
+                        array.push(autoFiboRatios, 5.382)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    if showFibo6382
+                        line fibLine_fibo6382 = line.new(x1=llBar, y1=fibo6382, x2=secondBar + fiboExtendBars, y2=fibo6382, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo6382 = label.new(x=secondBar + fiboExtendBars, y=fibo6382, text=fiboPriceLabel("6.382", fibo6382), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo6382)
+                        array.push(autoFiboLabels, fibLabel_fibo6382)
+                        array.push(autoFiboRatios, 6.382)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    if showFibo6618
+                        line fibLine_fibo6618 = line.new(x1=llBar, y1=fibo6618, x2=secondBar + fiboExtendBars, y2=fibo6618, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.gray, 0), width=1, force_overlay=true)
+                        label fibLabel_fibo6618 = label.new(x=secondBar + fiboExtendBars, y=fibo6618, text=fiboPriceLabel("6.618", fibo6618), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                        array.push(autoFiboLines, fibLine_fibo6618)
+                        array.push(autoFiboLabels, fibLabel_fibo6618)
+                        array.push(autoFiboRatios, 6.618)
+                        array.push(autoFiboLineColors, color.gray)
+                        array.push(autoFiboLabelColors, color.gray)
+
+                    watchFiboGroup(autoFiboLines, autoFiboLabels, 0, 0, llPrice, betweenHHPrice, true, bar_index * 2 + 1, false)
+
+
+
+
+                float firstValue = array.get(greenValues, bestGreenIndex)
+
+                float secondValue = array.get(greenValues, secondIndex)
+
+
+
+                // Two-point amplitude difference percentage: use the larger absolute value of this group's two points as the denominator.
+                float greenDifference = crossoverDifferencePct(firstValue, secondValue)
+
+
+
+                bool greenSimilar = greenDifference <= similarityTolerance
+
+
+
+                float greenLineY = (
+
+                     array.get(greenY, bestGreenIndex) +
+
+                     array.get(greenY, secondIndex)
+
+                     ) / 2
+
+
+
+                // Similarity met: show only the Double Bottom
+
+                if greenSimilar
+
+
+
+                    // Horizontal connecting line
+
+                    line.new(
+
+                         x1=array.get(greenTimes, bestGreenIndex),
+
+                         y1=greenLineY,
+
+                         x2=array.get(greenTimes, secondIndex),
+
+                         y2=greenLineY,
+
+                         xloc=xloc.bar_time,
+
+                         extend=extend.none,
+
+                         color=color.lime,
+
+                         width=2)
+
+
+
+                    // Merged label: Double Bottom
+
+                    // No longer show Point 1 and Point 2
+
+                    label.new(
+
+                         x=array.get(greenTimes, secondIndex),
+
+                         y=greenLineY,
+
+                         text="Double Bottom",
+
+                         xloc=xloc.bar_time,
+
+                         yloc=yloc.price,
+
+                         style=label.style_label_up,
+
+                         color=color.green,
+
+                         textcolor=color.white,
+
+                         size=size.small)
+
+
+
+                // Similarity not met: show Point 1 and Point 2 separately
+
+                else
+
+
+
+                    // Point 1
+
+                    label.new(
+
+                         x=array.get(greenTimes, bestGreenIndex),
+
+                         y=array.get(greenY, bestGreenIndex),
+
+                         text="Point 1",
+
+                         xloc=xloc.bar_time,
+
+                         yloc=yloc.price,
+
+                         style=label.style_label_up,
+
+                         color=color.green,
+
+                         textcolor=color.white,
+
+                         size=size.small)
+
+
+
+                    // Point 2
+
+                    label.new(
+
+                         x=array.get(greenTimes, secondIndex),
+
+                         y=array.get(greenY, secondIndex),
+
+                         text="Point 2",
+
+                         xloc=xloc.bar_time,
+
+                         yloc=yloc.price,
+
+                         style=label.style_label_up,
+
+                         color=color.lime,
+
+                         textcolor=color.white,
+
+                         size=size.small)
+
+
+
+                // Long alert
+
+                alert(
+
+                     (greenSimilar ? "✅ MACD zero-line upward confirmation | Confirmed Double Bottom formed |" : "✅ MACD zero-line upward confirmation | Confirmed Point 2 formed |") +
+
+                     "Similarity gap=" +
+
+                     str.tostring(greenDifference, "#.##") +
+
+                     "%, Double Bottom formed=" +
+
+                     str.tostring(greenSimilar),
+
+                     alert.freq_all)
+
+            else
+                // The range's lowest green dot is at the far right, with no same-direction crossover to its right yet: keep only the true Point 1.
+                label.new(x=array.get(greenTimes, bestGreenIndex), y=array.get(greenY, bestGreenIndex), text="Point 1", xloc=xloc.bar_time, yloc=yloc.price, style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+
+
+
+    //==============================================
+
+    // B. Positive range ends: MACD breaks down through 0
+
+    // Highest red dot = Point 1
+
+    // First red dot to the right = Point 2
+
+    // If conditions are met: show a merged Double Top
+
+    // If conditions are not met: keep Point 1 and Point 2
+
+    //==============================================
+
+
+
+    if zeroDown and zoneStarted
+
+
+
+        int redSize = array.size(redValues)
+
+
+
+        if redSize > 0
+
+
+
+            // keep original this "Provisional Double Top → Confirmed Double Top" pairing; Only use the extreme Point 1 when there is no qualifying pattern.
+            int confirmedTopPair = findRecentSimilarPair(redValues)
+            int bestRedIndex = not na(confirmedTopPair) ? confirmedTopPair : selectCrossoverPair(redValues, true)
+
+
+
+            // Point 2: select the first red dot to the right of Point 1
+
+            if bestRedIndex + 1 < redSize
+
+
+
+                int secondIndex = bestRedIndex + 1
+
+                // Find HH to the left from Point 2: A=most recently confirmed swing high; B=highest price within the range
+                int secondBar = array.get(redBarIndices, secondIndex)
+                int hhBar = na
+                float hhPrice = na
+                if llhhMode == "Most recent swing turning point"
+                    int pivotCount = array.size(swingHighBars)
+                    if pivotCount > 0
+                        // Pine's for step must be a positive number; use offset to index backwards from new to old
+                        for offset = 0 to pivotCount - 1
+                            int j = pivotCount - 1 - offset
+                            int candidateBar = array.get(swingHighBars, j)
+                            if candidateBar <= secondBar
+                                hhBar := candidateBar
+                                hhPrice := array.get(swingHighs, j)
+                                break
+                else
+                    int zoneCount = array.size(zoneBars)
+                    int targetPos = na
+                    if zoneCount > 0
+                        for j = 0 to zoneCount - 1
+                            if array.get(zoneBars, j) == secondBar
+                                targetPos := j
+                                break
+                    if not na(targetPos)
+                        hhPrice := array.get(zoneHighs, 0)
+                        hhBar := array.get(zoneBars, 0)
+                        for j = 1 to targetPos
+                            if array.get(zoneHighs, j) > hhPrice
+                                hhPrice := array.get(zoneHighs, j)
+                                hhBar := array.get(zoneBars, j)
+                if not na(hhBar)
+                    label.new(x=hhBar, y=hhPrice, text="HH", xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small, force_overlay=true)
+
+                // Between Point 1 (HH) and Point 2, find the lowest price and mark LL
+                int firstBar = array.get(redBarIndices, bestRedIndex)
+                int zoneCountBetween = array.size(zoneBars)
+                int betweenLLBar = na
+                float betweenLLPrice = na
+                if zoneCountBetween > 0
+                    for k = 0 to zoneCountBetween - 1
+                        int candidateBar = array.get(zoneBars, k)
+                        if candidateBar >= firstBar and candidateBar <= secondBar
+                            float candidateLow = array.get(zoneLows, k)
+                            if na(betweenLLPrice) or candidateLow < betweenLLPrice
+                                betweenLLPrice := candidateLow
+                                betweenLLBar := candidateBar
+                if not na(betweenLLBar)
+                    label.new(x=betweenLLBar, y=betweenLLPrice, text="LL", xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small, force_overlay=true)
+                if not na(hhBar) and not na(betweenLLPrice) and hhPrice > betweenLLPrice
+                    float guideRange = hhPrice - betweenLLPrice
+                    int previousCount = array.size(confirmedTopPriceLines)
+                    if previousCount >= 4
+                        for j = previousCount - 4 to previousCount - 1
+                            line oldGuide = array.get(confirmedTopPriceLines, j)
+                            int oldAnchor = line.get_x2(oldGuide)
+                            line.set_x1(oldGuide, oldAnchor)
+                            line.set_x2(oldGuide, oldAnchor + priceGuideBars)
+                    for ratio in array.from(0.118, 0.242, 0.382, 0.5)
+                        float guidePrice = hhPrice - guideRange * ratio
+                        line guideLine = line.new(x1=math.max(0, hhBar - priceGuideBars), y1=guidePrice, x2=hhBar, y2=guidePrice, xloc=xloc.bar_index, extend=extend.none, color=priceGuideColor, width=1, force_overlay=true)
+                        array.push(confirmedTopPriceLines, guideLine)
+                    while array.size(confirmedTopPriceLines) > 20
+                        line.delete(array.shift(confirmedTopPriceLines))
+
+                // MACD crosses down through the zero line: Build a short FIBO, Keep only the most recent N groups.
+                if showAllFibo and showBullFibo and downFiboCount > 0 and not na(hhPrice) and not na(betweenLLPrice) and hhPrice > betweenLLPrice
+                    int createdDown = drawDownFibo(hhBar, secondBar, hhPrice, betweenLLPrice)
+                    if createdDown > 0
+                        watchFiboGroup(downFiboLines, downFiboLabels, array.size(downFiboLines) - createdDown, 0, hhPrice, betweenLLPrice, false, bar_index * 2, false)
+                        array.push(downFiboSizes, createdDown)
+                        while array.size(downFiboSizes) > downFiboCount
+                            int oldestDown = array.shift(downFiboSizes)
+                            for oldIndex = 0 to oldestDown - 1
+                                line oldLn = array.shift(downFiboLines)
+                                unwatchFibo(oldLn)
+                                line.delete(oldLn)
+                                label.delete(array.shift(downFiboLabels))
+
+
+
+                float firstValue = array.get(redValues, bestRedIndex)
+
+                float secondValue = array.get(redValues, secondIndex)
+
+
+
+                // Two-point amplitude difference percentage: use the larger absolute value of this group's two points as the denominator.
+                float redDifference = crossoverDifferencePct(firstValue, secondValue)
+
+
+
+                bool redSimilar = redDifference <= similarityTolerance
+
+
+
+                float redLineY = (
+
+                     array.get(redY, bestRedIndex) +
+
+                     array.get(redY, secondIndex)
+
+                     ) / 2
+
+
+
+                // Similarity met: show only the Double Top
+
+                if redSimilar
+
+
+
+                    // Horizontal connecting line
+
+                    line.new(
+
+                         x1=array.get(redTimes, bestRedIndex),
+
+                         y1=redLineY,
+
+                         x2=array.get(redTimes, secondIndex),
+
+                         y2=redLineY,
+
+                         xloc=xloc.bar_time,
+
+                         extend=extend.none,
+
+                         color=color.red,
+
+                         width=2)
+
+
+
+                    // Merged label: Double Top
+
+                    // No longer show Point 1 and Point 2
+
+                    label.new(
+
+                         x=array.get(redTimes, secondIndex),
+
+                         y=redLineY,
+
+                         text="Double Top",
+
+                         xloc=xloc.bar_time,
+
+                         yloc=yloc.price,
+
+                         style=label.style_label_down,
+
+                         color=color.red,
+
+                         textcolor=color.white,
+
+                         size=size.small)
+
+
+
+                // Similarity not met: show Point 1 and Point 2 separately
+
+                else
+
+
+
+                    // Point 1
+
+                    label.new(
+
+                         x=array.get(redTimes, bestRedIndex),
+
+                         y=array.get(redY, bestRedIndex),
+
+                         text="Point 1",
+
+                         xloc=xloc.bar_time,
+
+                         yloc=yloc.price,
+
+                         style=label.style_label_down,
+
+                         color=color.red,
+
+                         textcolor=color.white,
+
+                         size=size.small)
+
+
+
+                    // Point 2
+
+                    label.new(
+
+                         x=array.get(redTimes, secondIndex),
+
+                         y=array.get(redY, secondIndex),
+
+                         text="Point 2",
+
+                         xloc=xloc.bar_time,
+
+                         yloc=yloc.price,
+
+                         style=label.style_label_down,
+
+                         color=color.maroon,
+
+                         textcolor=color.white,
+
+                         size=size.small)
+
+
+
+                // Short alert
+
+                alert(
+
+                     (redSimilar ? "✅ MACD zero-line downward confirmation | Confirmed Double Top formed |" : "✅ MACD zero-line downward confirmation | Confirmed Point 2 formed |") +
+
+                     "Similarity gap=" +
+
+                     str.tostring(redDifference, "#.##") +
+
+                     "%, Double Top formed=" +
+
+                     str.tostring(redSimilar),
+
+                     alert.freq_all)
+
+            else
+                // The range's highest red dot is at the far right, with no same-direction crossover to its right yet: keep only the true Point 1.
+                label.new(x=array.get(redTimes, bestRedIndex), y=array.get(redY, bestRedIndex), text="Point 1", xloc=xloc.bar_time, yloc=yloc.price, style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+
+
+
+    //==============================================
+
+    // C. Clear the Previous Range
+
+    //==============================================
+
+
+
+    if zeroUp or zeroDown
+        array.clear(invalidHistoryStarts)
+        // Reset the double-top count when a new positive range starts; Reset the double-bottom count when a new negative range starts.
+        // Only clear the references of the current range, do not delete background boxes already completed in historical ranges.
+        if zeroUp
+            array.clear(topCurrentZoneBoxes)
+            array.clear(topCurrentZoneTwinBoxes)
+        if zeroDown
+            array.clear(bottomCurrentZoneBoxes)
+            array.clear(bottomCurrentZoneTwinBoxes)
+
+        // Delete this range's provisional LL / HH and provisional FIBO, Confirmed patterns are kept independently.
+        clearProvisionalDrawing(provisionalUpLines, provisionalUpLabels)
+        clearProvisionalDrawing(provisionalDownLines, provisionalDownLabels)
+
+        // This range is confirmed; The confirmed double top / double bottom or Point 1 / Point 2 has already been drawn above.
+        // Clear the provisional labels, to avoid overlapping the confirmed result; Provisional points without a completed pairing are also removed.
+        if not na(provisionalGreen1)
+            label.delete(provisionalGreen1)
+            provisionalGreen1 := na
+        if not na(provisionalGreen2)
+            label.delete(provisionalGreen2)
+            provisionalGreen2 := na
+        if not na(provisionalRed1)
+            label.delete(provisionalRed1)
+            provisionalRed1 := na
+        if not na(provisionalRed2)
+            label.delete(provisionalRed2)
+            provisionalRed2 := na
+        if not na(provisionalBottomPattern)
+            archiveProvisionalPattern(provisionalBottomPattern, false, true, bottomTentativeStopTime)
+            provisionalBottomPattern := na
+        if not na(provisionalTopPattern)
+            archiveProvisionalPattern(provisionalTopPattern, true, true, topTentativeStopTime)
+            provisionalTopPattern := na
+        // After the zero line is formally confirmed, Delete the historical provisional labels of the same pattern group, to avoid "Double Bottom + historical provisional double bottom" overlapping.
+        if zeroUp and array.size(greenValues) >= 2
+            int finalBottomPair = findRecentSimilarPair(greenValues)
+            if not na(finalBottomPair)
+                suppressConfirmedHistory(array.get(greenTimes, finalBottomPair + 1), false)
+        if zeroUp and array.size(greenTimes) > 0
+            pruneUnbrokenHistory(false, array.get(greenTimes, 0), greenValues, greenTimes)
+        if zeroDown and array.size(redValues) >= 2
+            int finalTopPair = findRecentSimilarPair(redValues)
+            if not na(finalTopPair)
+                suppressConfirmedHistory(array.get(redTimes, finalTopPair + 1), true)
+        if zeroDown and array.size(redTimes) > 0
+            pruneUnbrokenHistory(true, array.get(redTimes, 0), redValues, redTimes)
+        if not na(provisionalBottomPatternLine)
+            line.delete(provisionalBottomPatternLine)
+            provisionalBottomPatternLine := na
+        if not na(provisionalBottomPriceLine)
+            line.delete(provisionalBottomPriceLine)
+            provisionalBottomPriceLine := na
+        if not na(provisionalBottomPriceLine242)
+            line.delete(provisionalBottomPriceLine242)
+            provisionalBottomPriceLine242 := na
+        if not na(provisionalBottomPriceLine382)
+            line.delete(provisionalBottomPriceLine382)
+            provisionalBottomPriceLine382 := na
+        if not na(provisionalBottomPriceLine500)
+            line.delete(provisionalBottomPriceLine500)
+            provisionalBottomPriceLine500 := na
+        if not na(provisionalTopPriceLine)
+            line.delete(provisionalTopPriceLine)
+            provisionalTopPriceLine := na
+        if not na(provisionalTopPriceLine242)
+            line.delete(provisionalTopPriceLine242)
+            provisionalTopPriceLine242 := na
+        if not na(provisionalTopPriceLine382)
+            line.delete(provisionalTopPriceLine382)
+            provisionalTopPriceLine382 := na
+        if not na(provisionalTopPriceLine500)
+            line.delete(provisionalTopPriceLine500)
+            provisionalTopPriceLine500 := na
+        if not na(provisionalTopPatternLine)
+            line.delete(provisionalTopPatternLine)
+            provisionalTopPatternLine := na
+
+
+
+        array.clear(greenValues)
+
+        array.clear(greenY)
+
+        array.clear(greenTimes)
+        array.clear(greenPrice)
+        array.clear(greenBarIndices)
+        array.clear(zoneLows)
+        array.clear(zoneHighs)
+        array.clear(zoneBars)
+
+
+        array.clear(redValues)
+
+        array.clear(redY)
+
+        array.clear(redTimes)
+        array.clear(redPrice)
+        array.clear(redBarIndices)
+
+        // Only formally confirm after exceeding the set allowance in bars: Move the new-direction bars and crossover points from the waiting period into the new range.
+        // The current confirming bar is added normally by "Store Current-Range Crossover Points" below, to avoid double-counting.
+        if array.size(pendingZoneBars) > 0
+            for i = 0 to array.size(pendingZoneBars) - 1
+                array.push(zoneLows, array.get(pendingZoneLows, i))
+                array.push(zoneHighs, array.get(pendingZoneHighs, i))
+                array.push(zoneBars, array.get(pendingZoneBars, i))
+        if array.size(pendingCrossValues) > 0
+            for i = 0 to array.size(pendingCrossValues) - 1
+                if zeroUp
+                    array.push(redValues, array.get(pendingCrossValues, i))
+                    array.push(redY, array.get(pendingCrossY, i))
+                    array.push(redTimes, array.get(pendingCrossTimes, i))
+                    array.push(redPrice, array.get(pendingCrossPrices, i))
+                    array.push(redBarIndices, array.get(pendingCrossBarIndices, i))
+                else
+                    array.push(greenValues, array.get(pendingCrossValues, i))
+                    array.push(greenY, array.get(pendingCrossY, i))
+                    array.push(greenTimes, array.get(pendingCrossTimes, i))
+                    array.push(greenPrice, array.get(pendingCrossPrices, i))
+                    array.push(greenBarIndices, array.get(pendingCrossBarIndices, i))
+        array.clear(pendingZoneLows)
+        array.clear(pendingZoneHighs)
+        array.clear(pendingZoneBars)
+        array.clear(pendingCrossValues)
+        array.clear(pendingCrossY)
+        array.clear(pendingCrossTimes)
+        array.clear(pendingCrossPrices)
+        array.clear(pendingCrossBarIndices)
+
+
+        zoneStarted := true
+
+
+
+//==================================================
+
+// 13. Store Current-Range Crossover Points
+
+//==================================================
+
+// Only at the current bar's close, and when a provisional point first appears or its position changes, generate one event.
+bool provisionalBottom1Event = false
+bool provisionalBottom2Event = false
+bool provisionalTop1Event = false
+bool provisionalTop2Event = false
+bool provisionalBottomPatternEvent = false
+bool provisionalTopPatternEvent = false
+
+// The background box starts from the pattern label's time / height, aligned to the zero line, and ends at the next opposite crossover point.
+var int topToGreenStartTime = na
+bool topYaoClosedThisBar = false
+bool bottomYaoClosedThisBar = false
+var float topToGreenLevel = na
+var string topToGreenKind = "MACD red dot "
+var int topSearchStart = 0
+var box[] topToGreenBoxes = array.new_box()
+var box[] topToGreenTwinBoxes = array.new_box()
+// Negative-range symmetric rule: Double Bottom's 2nd green dot -> next red crossover point.
+var int bottomToRedStartTime = na
+var float bottomToRedLevel = na
+var string bottomToRedKind = "MACD green dot "
+var int bottomSearchStart = 0
+// Only clear the original arrays on a confirmed zero-line switch; A breakout in the same range only advances the provisional search start.
+if zeroUp or zeroDown
+    topSearchStart := 0
+    bottomSearchStart := 0
+    // Pending records of historical breakout labels are kept across zero-line ranges, to avoid the pale purple background remaining while the label disappears.
+var box[] bottomToRedBoxes = array.new_box()
+var box[] bottomToRedTwinBoxes = array.new_box()
+// Keep the latest N groups per range at their original brightness; Earlier completed breakout backgrounds are kept faded, Per V58, do not draw an extra small completion-point label.
+
+// When Point 2 / a provisional double top or double bottom updates, Remove old candidate backgrounds overlapping the new start.
+// Different, non-overlapping completed signals can still be kept up to N groups per settings.
+removeOverlappingHighlights(array<box> zoneBoxes, array<box> zoneTwins, array<box> historyBoxes, array<box> historyTwins, int newStartTime) =>
+    int count = array.size(zoneBoxes)
+    if count > 0
+        for offset = 0 to count - 1
+            int j = count - 1 - offset
+            box existing = array.get(zoneBoxes, j)
+            if not na(existing) and box.get_right(existing) >= newStartTime
+                box oldTwin = array.remove(zoneTwins, j)
+                array.remove(zoneBoxes, j)
+                int historyIndex = array.indexof(historyBoxes, existing)
+                if historyIndex >= 0
+                    array.remove(historyBoxes, historyIndex)
+                    array.remove(historyTwins, historyIndex)
+                box.delete(existing)
+                if not na(oldTwin)
+                    box.delete(oldTwin)
+    true
+
+// Get the price upper and lower bounds of the currently visible bars; In main-chart mode, background boxes align to this range at the last bar.
+// TradingView recalculates the visible bars when scrolling or zooming the chart, to avoid boxes stretching the price scale.
+var float visiblePriceHigh = na
+var float visiblePriceLow = na
+var float visibleMacdHigh = na
+var float visibleMacdLow = na
+if time >= chart.left_visible_bar_time and time <= chart.right_visible_bar_time
+    visiblePriceHigh := na(visiblePriceHigh) ? high : math.max(visiblePriceHigh, high)
+    visiblePriceLow := na(visiblePriceLow) ? low : math.min(visiblePriceLow, low)
+    float macdUpper = math.max(0.0, math.max(nz(outMacD), math.max(nz(outSignal), nz(outHist))))
+    float macdLower = math.min(0.0, math.min(nz(outMacD), math.min(nz(outSignal), nz(outHist))))
+    visibleMacdHigh := na(visibleMacdHigh) ? macdUpper : math.max(visibleMacdHigh, macdUpper)
+    visibleMacdLow := na(visibleMacdLow) ? macdLower : math.min(visibleMacdLow, macdLower)
+
+
+if barstate.isconfirmed and zoneStarted
+
+    array.push(zoneLows, low)
+    array.push(zoneHighs, high)
+    array.push(zoneBars, bar_index)
+
+
+    // Negative range: collect green dots
+
+    if greenCross and outMacD < 0
+
+
+
+        array.push(greenValues, outMacD)
+
+        array.push(greenY, outSignal)
+
+        array.push(greenTimes, time)
+        array.push(greenPrice, low)
+        array.push(greenBarIndices, bar_index)
+
+        int previousGreen1Time = na(provisionalGreen1) ? na : label.get_x(provisionalGreen1)
+        int previousGreen2Time = na(provisionalGreen2) ? na : label.get_x(provisionalGreen2)
+        int previousBottomPatternTime = na(provisionalBottomPattern) ? na : label.get_x(provisionalBottomPattern)
+        if not na(provisionalBottomPattern)
+            // First find a similar pairing in the currently valid search range, so the original double bottom is not lost because the latest crossover point becomes a new extreme.
+            int nextPair = findRecentSimilarPairFrom(greenValues, bottomSearchStart)
+            int nextPairTime = na(nextPair) ? na : array.get(greenTimes, nextPair + 1)
+            archiveProvisionalPattern(provisionalBottomPattern, false, na(nextPairTime) or nextPairTime != previousBottomPatternTime, bottomTentativeStopTime)
+            provisionalBottomPattern := na
+        if not na(provisionalBottomPatternLine)
+            line.delete(provisionalBottomPatternLine)
+            provisionalBottomPatternLine := na
+        if not na(provisionalBottomPriceLine)
+            line.delete(provisionalBottomPriceLine)
+            provisionalBottomPriceLine := na
+        if not na(provisionalBottomPriceLine242)
+            line.delete(provisionalBottomPriceLine242)
+            provisionalBottomPriceLine242 := na
+        if not na(provisionalBottomPriceLine382)
+            line.delete(provisionalBottomPriceLine382)
+            provisionalBottomPriceLine382 := na
+        if not na(provisionalBottomPriceLine500)
+            line.delete(provisionalBottomPriceLine500)
+            provisionalBottomPriceLine500 := na
+        clearProvisionalDrawing(provisionalUpLines, provisionalUpLabels)
+
+        // A new green dot is confirmed at bar close: If it is more negative than the original provisional Point 1, promote the new point to provisional Point 1.
+        // At this point the old provisional Point 2 is removed, wait for another green dot to appear to the right of the new Point 1.
+        if not na(provisionalGreen1)
+            label.delete(provisionalGreen1)
+            provisionalGreen1 := na
+        if not na(provisionalGreen2)
+            label.delete(provisionalGreen2)
+            provisionalGreen2 := na
+        int gCount = array.size(greenValues)
+        int gBest = selectProvisionalExtremeFrom(greenValues, false, bottomSearchStart)
+        provisionalGreen1 := label.new(x=array.get(greenTimes, gBest), y=array.get(greenY, gBest), text="Provisional Point 1", xloc=xloc.bar_time, yloc=yloc.price, style=label.style_label_up, color=color.new(color.green, 30), textcolor=color.white, size=size.small)
+        provisionalBottom1Event := na(previousGreen1Time) or previousGreen1Time != array.get(greenTimes, gBest)
+        if gBest + 1 < gCount
+            int gSecond = gBest + 1
+            provisionalGreen2 := label.new(x=array.get(greenTimes, gSecond), y=array.get(greenY, gSecond), text="Provisional Point 2", xloc=xloc.bar_time, yloc=yloc.price, style=label.style_label_up, color=color.new(color.lime, 30), textcolor=color.white, size=size.small)
+            provisionalBottom2Event := na(previousGreen2Time) or previousGreen2Time != array.get(greenTimes, gSecond)
+            // A standalone Point 2 below the zero line can also start the purple background; If a double bottom forms later, the pattern label will cover this candidate start.
+            if showBottomRedHighlight and provisionalBottom2Event
+                removeOverlappingHighlights(bottomCurrentZoneBoxes, bottomCurrentZoneTwinBoxes, bottomToRedBoxes, bottomToRedTwinBoxes, label.get_x(provisionalGreen2))
+                bottomToRedStartTime := label.get_x(provisionalGreen2)
+                bottomToRedLevel := label.get_y(provisionalGreen2)
+                bottomToRedKind := "MACD green dot "
+        // When provisional Point 1 appears alone, do not change the FIBO; A pattern is only built once there is a provisional Point 2 or a provisional double bottom pairing.
+        // If the similarity qualifies and a provisional double bottom forms, prefer the actual pairing of the formed pattern.
+        int gFiboPair = gCount - bottomSearchStart >= 2 ? findRecentSimilarPairFrom(greenValues, bottomSearchStart) : na
+        if not na(gFiboPair) or gBest + 1 < gCount
+            int gAnchorFirst = not na(gFiboPair) ? gFiboPair : gBest
+            int gAnchorSecond = not na(gFiboPair) ? gFiboPair + 1 : gBest + 1
+            int gSecondBar = array.get(greenBarIndices, gAnchorSecond)
+            int gFirstBar = gAnchorFirst != gAnchorSecond ? array.get(greenBarIndices, gAnchorFirst) : array.size(zoneBars) > 0 ? array.get(zoneBars, 0) : gSecondBar
+            int tentativeLLBar = na
+            float tentativeLLPrice = na
+            if llhhMode == "Most recent swing turning point"
+                int lowPivotCount = array.size(swingLowBars)
+                if lowPivotCount > 0
+                    for offset = 0 to lowPivotCount - 1
+                        int j = lowPivotCount - 1 - offset
+                        if array.get(swingLowBars, j) <= gSecondBar
+                            tentativeLLBar := array.get(swingLowBars, j)
+                            tentativeLLPrice := array.get(swingLows, j)
+                            break
+            else
+                int zoneCount = array.size(zoneBars)
+                if zoneCount > 0
+                    for j = 0 to zoneCount - 1
+                        int candidateBar = array.get(zoneBars, j)
+                        if candidateBar <= gSecondBar
+                            float candidateLow = array.get(zoneLows, j)
+                            if na(tentativeLLPrice) or candidateLow < tentativeLLPrice
+                                tentativeLLPrice := candidateLow
+                                tentativeLLBar := candidateBar
+            // When the most recent swing has not yet formed, fall back to the lowest price in the current range, to avoid a provisional point having no FIBO.
+            if na(tentativeLLPrice) and array.size(zoneBars) > 0
+                for j = 0 to array.size(zoneBars) - 1
+                    if array.get(zoneBars, j) <= gSecondBar
+                        float candidateLow = array.get(zoneLows, j)
+                        if na(tentativeLLPrice) or candidateLow < tentativeLLPrice
+                            tentativeLLPrice := candidateLow
+                            tentativeLLBar := array.get(zoneBars, j)
+            int tentativeHHBar = na
+            float tentativeHHPrice = na
+            int betweenCount = array.size(zoneBars)
+            if betweenCount > 0
+                for j = 0 to betweenCount - 1
+                    int candidateBar = array.get(zoneBars, j)
+                    if candidateBar >= gFirstBar and candidateBar <= gSecondBar
+                        float candidateHigh = array.get(zoneHighs, j)
+                        if na(tentativeHHPrice) or candidateHigh > tentativeHHPrice
+                            tentativeHHPrice := candidateHigh
+                            tentativeHHBar := candidateBar
+            if not na(tentativeLLPrice) and not na(tentativeHHPrice) and tentativeHHPrice > tentativeLLPrice
+                float guideRange = tentativeHHPrice - tentativeLLPrice
+                float guide118 = tentativeLLPrice + guideRange * 0.118
+                float guide242 = tentativeLLPrice + guideRange * 0.242
+                float guide382 = tentativeLLPrice + guideRange * 0.382
+                float guide500 = tentativeLLPrice + guideRange * 0.5
+                provisionalBottomPriceLine := line.new(x1=math.max(0, tentativeLLBar - priceGuideBars), y1=guide118, x2=tentativeLLBar, y2=guide118, xloc=xloc.bar_index, extend=extend.none, color=color.new(priceGuideColor, 25), style=line.style_dashed, width=1, force_overlay=true)
+                provisionalBottomPriceLine242 := line.new(x1=math.max(0, tentativeLLBar - priceGuideBars), y1=guide242, x2=tentativeLLBar, y2=guide242, xloc=xloc.bar_index, extend=extend.none, color=color.new(priceGuideColor, 25), style=line.style_dashed, width=1, force_overlay=true)
+                provisionalBottomPriceLine382 := line.new(x1=math.max(0, tentativeLLBar - priceGuideBars), y1=guide382, x2=tentativeLLBar, y2=guide382, xloc=xloc.bar_index, extend=extend.none, color=color.new(priceGuideColor, 25), style=line.style_dashed, width=1, force_overlay=true)
+                provisionalBottomPriceLine500 := line.new(x1=math.max(0, tentativeLLBar - priceGuideBars), y1=guide500, x2=tentativeLLBar, y2=guide500, xloc=xloc.bar_index, extend=extend.none, color=color.new(priceGuideColor, 25), style=line.style_dashed, width=1, force_overlay=true)
+                drawProvisionalDrawing(tentativeLLBar, tentativeHHBar, gSecondBar, tentativeLLPrice, tentativeHHPrice, true, showAllFibo and showBearFibo and upFiboCount > 0, provisionalUpLines, provisionalUpLabels)
+                if showAllFibo and showBearFibo and upFiboCount > 0
+                    watchFiboGroup(provisionalUpLines, provisionalUpLabels, 0, 2, tentativeLLPrice, tentativeHHPrice, true, bar_index * 2 + 1, true)
+
+        // Provisional double bottom real-time detection is independent of the extreme Point 1; even if the latest green dot is lower, the most recent qualifying adjacent pairing can still be compared.
+        if gCount >= 2
+            int gPair = findRecentSimilarPairFrom(greenValues, bottomSearchStart)
+            if not na(gPair) and gPair + 1 < gCount
+                float gDifference = crossoverDifferencePct(array.get(greenValues, gPair), array.get(greenValues, gPair + 1))
+                if gDifference <= similarityTolerance
+                    int pairTime = array.get(greenTimes, gPair + 1)
+                    float pairY = (array.get(greenY, gPair) + array.get(greenY, gPair + 1)) / 2.0
+                    if not na(provisionalGreen1)
+                        label.delete(provisionalGreen1)
+                        provisionalGreen1 := na
+                    if not na(provisionalGreen2)
+                        label.delete(provisionalGreen2)
+                        provisionalGreen2 := na
+                    provisionalBottom1Event := false
+                    provisionalBottom2Event := false
+                    provisionalBottomPatternLine := line.new(x1=array.get(greenTimes, gPair), y1=pairY, x2=pairTime, y2=pairY, xloc=xloc.bar_time, extend=extend.none, color=color.new(color.lime, 25), width=2)
+                    provisionalBottomPattern := label.new(x=pairTime, y=pairY, text="Provisional Double Bottom", xloc=xloc.bar_time, yloc=yloc.price, style=label.style_label_up, color=color.new(color.green, 15), textcolor=color.white, size=size.small)
+                    provisionalBottomPatternEvent := na(previousBottomPatternTime) or previousBottomPatternTime != pairTime
+                    if provisionalBottomPatternEvent
+                        bottomTentativeStopTime := na
+                    currentBottomPatternExtreme := math.min(array.get(greenValues, gPair), array.get(greenValues, gPair + 1))
+                    if showBottomRedHighlight and provisionalBottomPatternEvent
+                        removeOverlappingHighlights(bottomCurrentZoneBoxes, bottomCurrentZoneTwinBoxes, bottomToRedBoxes, bottomToRedTwinBoxes, label.get_x(provisionalBottomPattern))
+                        // The new double bottom label becomes the next candidate start; Completed boxes are kept up to the group limit.
+                        bottomToRedStartTime := label.get_x(provisionalBottomPattern)
+                        bottomToRedLevel := label.get_y(provisionalBottomPattern)
+                        bottomToRedKind := "Double Bottom"
+
+
+
+    // Positive range: collect red dots
+
+    if redCross and outMacD > 0
+
+
+
+        array.push(redValues, outMacD)
+
+        array.push(redY, outSignal)
+
+        array.push(redTimes, time)
+        array.push(redPrice, high)
+        array.push(redBarIndices, bar_index)
+
+        int previousRed1Time = na(provisionalRed1) ? na : label.get_x(provisionalRed1)
+        int previousRed2Time = na(provisionalRed2) ? na : label.get_x(provisionalRed2)
+        int previousTopPatternTime = na(provisionalTopPattern) ? na : label.get_x(provisionalTopPattern)
+        if not na(provisionalTopPattern)
+            // For double tops, likewise first find a similar pairing in the valid range, do not require a new red dot to the right of the 2nd red dot.
+            int nextPair = findRecentSimilarPairFrom(redValues, topSearchStart)
+            int nextPairTime = na(nextPair) ? na : array.get(redTimes, nextPair + 1)
+            archiveProvisionalPattern(provisionalTopPattern, true, na(nextPairTime) or nextPairTime != previousTopPatternTime, topTentativeStopTime)
+            provisionalTopPattern := na
+        if not na(provisionalTopPatternLine)
+            line.delete(provisionalTopPatternLine)
+            provisionalTopPatternLine := na
+        if not na(provisionalTopPriceLine)
+            line.delete(provisionalTopPriceLine)
+            provisionalTopPriceLine := na
+        if not na(provisionalTopPriceLine242)
+            line.delete(provisionalTopPriceLine242)
+            provisionalTopPriceLine242 := na
+        if not na(provisionalTopPriceLine382)
+            line.delete(provisionalTopPriceLine382)
+            provisionalTopPriceLine382 := na
+        if not na(provisionalTopPriceLine500)
+            line.delete(provisionalTopPriceLine500)
+            provisionalTopPriceLine500 := na
+        clearProvisionalDrawing(provisionalDownLines, provisionalDownLabels)
+
+        // A new red dot is confirmed at bar close: If it is higher than the original provisional Point 1, promote the new point to provisional Point 1.
+        if not na(provisionalRed1)
+            label.delete(provisionalRed1)
+            provisionalRed1 := na
+        if not na(provisionalRed2)
+            label.delete(provisionalRed2)
+            provisionalRed2 := na
+        int rCount = array.size(redValues)
+        int rBest = selectProvisionalExtremeFrom(redValues, true, topSearchStart)
+        provisionalRed1 := label.new(x=array.get(redTimes, rBest), y=array.get(redY, rBest), text="Provisional Point 1", xloc=xloc.bar_time, yloc=yloc.price, style=label.style_label_down, color=color.new(color.red, 30), textcolor=color.white, size=size.small)
+        provisionalTop1Event := na(previousRed1Time) or previousRed1Time != array.get(redTimes, rBest)
+        if rBest + 1 < rCount
+            int rSecond = rBest + 1
+            provisionalRed2 := label.new(x=array.get(redTimes, rSecond), y=array.get(redY, rSecond), text="Provisional Point 2", xloc=xloc.bar_time, yloc=yloc.price, style=label.style_label_down, color=color.new(color.maroon, 30), textcolor=color.white, size=size.small)
+            provisionalTop2Event := na(previousRed2Time) or previousRed2Time != array.get(redTimes, rSecond)
+            // A standalone Point 2 above the zero line can also start the yellow background; If a double top forms later, the pattern label will cover this candidate start.
+            if showTopGreenHighlight and provisionalTop2Event
+                removeOverlappingHighlights(topCurrentZoneBoxes, topCurrentZoneTwinBoxes, topToGreenBoxes, topToGreenTwinBoxes, label.get_x(provisionalRed2))
+                topToGreenStartTime := label.get_x(provisionalRed2)
+                topToGreenLevel := label.get_y(provisionalRed2)
+                topToGreenKind := "MACD red dot "
+        // When provisional Point 1 appears alone, do not change the FIBO; Only build HH / LL and FIBO after Point 2 or a provisional double top pairing appears.
+        int rFiboPair = rCount - topSearchStart >= 2 ? findRecentSimilarPairFrom(redValues, topSearchStart) : na
+        if not na(rFiboPair) or rBest + 1 < rCount
+            int rAnchorFirst = not na(rFiboPair) ? rFiboPair : rBest
+            int rAnchorSecond = not na(rFiboPair) ? rFiboPair + 1 : rBest + 1
+            int rSecondBar = array.get(redBarIndices, rAnchorSecond)
+            int rFirstBar = rAnchorFirst != rAnchorSecond ? array.get(redBarIndices, rAnchorFirst) : array.size(zoneBars) > 0 ? array.get(zoneBars, 0) : rSecondBar
+            int tentativeHHBar = na
+            float tentativeHHPrice = na
+            if llhhMode == "Most recent swing turning point"
+                int highPivotCount = array.size(swingHighBars)
+                if highPivotCount > 0
+                    for offset = 0 to highPivotCount - 1
+                        int j = highPivotCount - 1 - offset
+                        if array.get(swingHighBars, j) <= rSecondBar
+                            tentativeHHBar := array.get(swingHighBars, j)
+                            tentativeHHPrice := array.get(swingHighs, j)
+                            break
+            else
+                int zoneCount = array.size(zoneBars)
+                if zoneCount > 0
+                    for j = 0 to zoneCount - 1
+                        int candidateBar = array.get(zoneBars, j)
+                        if candidateBar <= rSecondBar
+                            float candidateHigh = array.get(zoneHighs, j)
+                            if na(tentativeHHPrice) or candidateHigh > tentativeHHPrice
+                                tentativeHHPrice := candidateHigh
+                                tentativeHHBar := candidateBar
+            // When the most recent swing is not yet confirmed, fall back to the range's highest price, to make sure provisional Point 1 also has an anchor.
+            if na(tentativeHHPrice) and array.size(zoneBars) > 0
+                for j = 0 to array.size(zoneBars) - 1
+                    if array.get(zoneBars, j) <= rSecondBar
+                        float candidateHigh = array.get(zoneHighs, j)
+                        if na(tentativeHHPrice) or candidateHigh > tentativeHHPrice
+                            tentativeHHPrice := candidateHigh
+                            tentativeHHBar := array.get(zoneBars, j)
+            int tentativeLLBar = na
+            float tentativeLLPrice = na
+            int betweenCount = array.size(zoneBars)
+            if betweenCount > 0
+                for j = 0 to betweenCount - 1
+                    int candidateBar = array.get(zoneBars, j)
+                    if candidateBar >= rFirstBar and candidateBar <= rSecondBar
+                        float candidateLow = array.get(zoneLows, j)
+                        if na(tentativeLLPrice) or candidateLow < tentativeLLPrice
+                            tentativeLLPrice := candidateLow
+                            tentativeLLBar := candidateBar
+            if not na(tentativeHHPrice) and not na(tentativeLLPrice) and tentativeHHPrice > tentativeLLPrice
+                float guideRange = tentativeHHPrice - tentativeLLPrice
+                float guide118 = tentativeHHPrice - guideRange * 0.118
+                float guide242 = tentativeHHPrice - guideRange * 0.242
+                float guide382 = tentativeHHPrice - guideRange * 0.382
+                float guide500 = tentativeHHPrice - guideRange * 0.5
+                provisionalTopPriceLine := line.new(x1=math.max(0, tentativeHHBar - priceGuideBars), y1=guide118, x2=tentativeHHBar, y2=guide118, xloc=xloc.bar_index, extend=extend.none, color=color.new(priceGuideColor, 25), style=line.style_dashed, width=1, force_overlay=true)
+                provisionalTopPriceLine242 := line.new(x1=math.max(0, tentativeHHBar - priceGuideBars), y1=guide242, x2=tentativeHHBar, y2=guide242, xloc=xloc.bar_index, extend=extend.none, color=color.new(priceGuideColor, 25), style=line.style_dashed, width=1, force_overlay=true)
+                provisionalTopPriceLine382 := line.new(x1=math.max(0, tentativeHHBar - priceGuideBars), y1=guide382, x2=tentativeHHBar, y2=guide382, xloc=xloc.bar_index, extend=extend.none, color=color.new(priceGuideColor, 25), style=line.style_dashed, width=1, force_overlay=true)
+                provisionalTopPriceLine500 := line.new(x1=math.max(0, tentativeHHBar - priceGuideBars), y1=guide500, x2=tentativeHHBar, y2=guide500, xloc=xloc.bar_index, extend=extend.none, color=color.new(priceGuideColor, 25), style=line.style_dashed, width=1, force_overlay=true)
+                drawProvisionalDrawing(tentativeHHBar, tentativeLLBar, rSecondBar, tentativeHHPrice, tentativeLLPrice, false, showAllFibo and showBullFibo and downFiboCount > 0, provisionalDownLines, provisionalDownLabels)
+                if showAllFibo and showBullFibo and downFiboCount > 0
+                    watchFiboGroup(provisionalDownLines, provisionalDownLabels, 0, 2, tentativeHHPrice, tentativeLLPrice, false, bar_index * 2, true)
+
+        // Provisional double top real-time detection does not depend on a crossover point still being to the right of the highest red dot, and does not need to wait for MACD to return to the zero line.
+        if rCount >= 2
+            int rPair = findRecentSimilarPairFrom(redValues, topSearchStart)
+            if not na(rPair) and rPair + 1 < rCount
+                float rDifference = crossoverDifferencePct(array.get(redValues, rPair), array.get(redValues, rPair + 1))
+                if rDifference <= similarityTolerance
+                    int pairTime = array.get(redTimes, rPair + 1)
+                    float pairY = (array.get(redY, rPair) + array.get(redY, rPair + 1)) / 2.0
+                    if not na(provisionalRed1)
+                        label.delete(provisionalRed1)
+                        provisionalRed1 := na
+                    if not na(provisionalRed2)
+                        label.delete(provisionalRed2)
+                        provisionalRed2 := na
+                    provisionalTop1Event := false
+                    provisionalTop2Event := false
+                    provisionalTopPatternLine := line.new(x1=array.get(redTimes, rPair), y1=pairY, x2=pairTime, y2=pairY, xloc=xloc.bar_time, extend=extend.none, color=color.new(color.red, 25), width=2)
+                    provisionalTopPattern := label.new(x=pairTime, y=pairY, text="Provisional Double Top", xloc=xloc.bar_time, yloc=yloc.price, style=label.style_label_down, color=color.new(color.red, 15), textcolor=color.white, size=size.small)
+                    provisionalTopPatternEvent := na(previousTopPatternTime) or previousTopPatternTime != pairTime
+                    if provisionalTopPatternEvent
+                        topTentativeStopTime := na
+                    currentTopPatternExtreme := math.max(array.get(redValues, rPair), array.get(redValues, rPair + 1))
+                    // Start from the pattern's 2nd red crossover point; If there is an updated pairing, use the latest position.
+                    if showTopGreenHighlight and provisionalTopPatternEvent
+                        removeOverlappingHighlights(topCurrentZoneBoxes, topCurrentZoneTwinBoxes, topToGreenBoxes, topToGreenTwinBoxes, label.get_x(provisionalTopPattern))
+                        // The new double top label becomes the next candidate start; Completed boxes are kept up to the group limit.
+                        topToGreenStartTime := label.get_x(provisionalTopPattern)
+                        topToGreenLevel := label.get_y(provisionalTopPattern)
+                        topToGreenKind := "Double Top"
+
+// Only build the marker after a green dot closes, do not show it in advance before any green dot appears.
+if barstate.isconfirmed and showTopGreenHighlight and not na(topToGreenStartTime)
+    // A pattern above the zero line may only complete inside a positive range; If it first returns to the zero line or below, cancel the candidate box.
+    if outMacD <= 0
+        topToGreenStartTime := na
+        topToGreenLevel := na
+    else if greenCross and time > topToGreenStartTime
+        box highlight = na
+        box twinHighlight = na
+        string topHighlightText = topToGreenKind == "Double Top" ? "Double\nTop\nBreakout" : "MACD\nRed Dot\nBreakout"
+        // Real-time prompts use bgcolor(); Completed historical main-chart segments keep a deletable background.
+        if highlightPane != "MACD sub-chart"
+            highlight := box.new(left=topToGreenStartTime, top=high, right=time, bottom=low, xloc=xloc.bar_time, bgcolor=color.new(color.yellow, 88), border_color=color.new(color.white, 100), border_width=0, text=topHighlightText, text_size=size.small, text_color=color.new(color.white, 10), text_halign=text.align_center, text_valign=text.align_center, force_overlay=true)
+        if highlightPane != "Candlestick main chart"
+            box macdHighlight = box.new(left=topToGreenStartTime, top=math.max(0.0, topToGreenLevel), right=time, bottom=math.min(0.0, topToGreenLevel), xloc=xloc.bar_time, bgcolor=color.new(color.yellow, 88), border_color=color.new(color.yellow, 100), border_width=0, text=topHighlightText, text_size=size.small, text_color=color.new(color.white, 10), text_halign=text.align_center, text_valign=text.align_center)
+            if na(highlight)
+                highlight := macdHighlight
+            else
+                twinHighlight := macdHighlight
+        array.push(topToGreenBoxes, highlight)
+        topYaoClosedThisBar := true
+        alert("✨ " + topToGreenKind + "Breakout | " + syminfo.ticker + " | " + timeframe.period + "| Green dot follows | MACD above zero line", alert.freq_all)
+        array.push(topToGreenTwinBoxes, twinHighlight)
+        array.push(topCurrentZoneBoxes, highlight)
+        array.push(topCurrentZoneTwinBoxes, twinHighlight)
+        while array.size(topCurrentZoneBoxes) > maxHighlightGroups
+            box expired = array.shift(topCurrentZoneBoxes)
+            box expiredTwin = array.shift(topCurrentZoneTwinBoxes)
+            // No longer delete historical backgrounds; change to a paler band, so the start and end of earlier breakouts remain identifiable.
+            if not na(expired)
+                box.set_bgcolor(expired, color.new(color.yellow, 96))
+                box.set_border_color(expired, color.new(color.yellow, 45))
+                box.set_border_width(expired, 1)
+                box.set_text(expired, "Historical\nInvalidated\nDouble\nTop\nPosition")
+                box.set_text_size(expired, size.small)
+                box.set_text_color(expired, color.new(color.white, 45))
+            if not na(expiredTwin)
+                box.set_bgcolor(expiredTwin, color.new(color.yellow, 96))
+                box.set_border_color(expiredTwin, color.new(color.yellow, 45))
+                box.set_border_width(expiredTwin, 1)
+                box.set_text(expiredTwin, "Historical\nInvalidated\nDouble\nTop\nPosition")
+                box.set_text_size(expiredTwin, size.small)
+                box.set_text_color(expiredTwin, color.new(color.white, 45))
+        if array.size(topToGreenBoxes) > 20
+            box.delete(array.shift(topToGreenBoxes))
+            box oldTwin = array.shift(topToGreenTwinBoxes)
+            if not na(oldTwin)
+                box.delete(oldTwin)
+        topToGreenStartTime := na
+        topToGreenLevel := na
+        // Only start a new round once a breakout is truly complete, do not leave provisional labels and FIBO on the chart.
+        topYaoCompleted := true
+        topSearchStart := array.size(redValues)
+        if not na(provisionalRed1)
+            label.delete(provisionalRed1)
+            provisionalRed1 := na
+        if not na(provisionalRed2)
+            label.delete(provisionalRed2)
+            provisionalRed2 := na
+        if not na(provisionalTopPattern)
+            archiveProvisionalPattern(provisionalTopPattern, true, true, topTentativeStopTime)
+            provisionalTopPattern := na
+        if not na(provisionalTopPatternLine)
+            line.delete(provisionalTopPatternLine)
+            provisionalTopPatternLine := na
+        if not na(provisionalTopPriceLine)
+            line.delete(provisionalTopPriceLine)
+            provisionalTopPriceLine := na
+        if not na(provisionalTopPriceLine242)
+            line.delete(provisionalTopPriceLine242)
+            provisionalTopPriceLine242 := na
+        if not na(provisionalTopPriceLine382)
+            line.delete(provisionalTopPriceLine382)
+            provisionalTopPriceLine382 := na
+        if not na(provisionalTopPriceLine500)
+            line.delete(provisionalTopPriceLine500)
+            provisionalTopPriceLine500 := na
+        clearProvisionalDrawing(provisionalDownLines, provisionalDownLabels)
+
+// After a double bottom in a negative range, wait for the next red dot to close before drawing the purple background back.
+if barstate.isconfirmed and showBottomRedHighlight and not na(bottomToRedStartTime)
+    // A pattern below the zero line may only complete inside a negative range; If it first returns to the zero line or above, cancel the candidate box.
+    if outMacD >= 0
+        bottomToRedStartTime := na
+        bottomToRedLevel := na
+    else if redCross and time > bottomToRedStartTime
+        box highlight = na
+        box twinHighlight = na
+        string bottomHighlightText = bottomToRedKind == "Double Bottom" ? "Double\nBottom\nBreakout" : "MACD\nGreen Dot\nBreakout"
+        // Real-time prompts use bgcolor(); Completed historical main-chart segments keep a deletable background.
+        if highlightPane != "MACD sub-chart"
+            highlight := box.new(left=bottomToRedStartTime, top=high, right=time, bottom=low, xloc=xloc.bar_time, bgcolor=color.new(color.purple, 85), border_color=color.new(color.white, 100), border_width=0, text=bottomHighlightText, text_size=size.small, text_color=color.new(color.white, 10), text_halign=text.align_center, text_valign=text.align_center, force_overlay=true)
+        if highlightPane != "Candlestick main chart"
+            box macdHighlight = box.new(left=bottomToRedStartTime, top=math.max(0.0, bottomToRedLevel), right=time, bottom=math.min(0.0, bottomToRedLevel), xloc=xloc.bar_time, bgcolor=color.new(color.purple, 85), border_color=color.new(color.purple, 100), border_width=0, text=bottomHighlightText, text_size=size.small, text_color=color.new(color.white, 10), text_halign=text.align_center, text_valign=text.align_center)
+            if na(highlight)
+                highlight := macdHighlight
+            else
+                twinHighlight := macdHighlight
+        array.push(bottomToRedBoxes, highlight)
+        bottomYaoClosedThisBar := true
+        alert("✨ " + bottomToRedKind + "Breakout | " + syminfo.ticker + " | " + timeframe.period + "| Red dot follows | MACD below zero line", alert.freq_all)
+        array.push(bottomToRedTwinBoxes, twinHighlight)
+        array.push(bottomCurrentZoneBoxes, highlight)
+        array.push(bottomCurrentZoneTwinBoxes, twinHighlight)
+        while array.size(bottomCurrentZoneBoxes) > maxHighlightGroups
+            box expired = array.shift(bottomCurrentZoneBoxes)
+            box expiredTwin = array.shift(bottomCurrentZoneTwinBoxes)
+            // Old breakout backgrounds change to historical bands, do not disappear just because they exceed the latest group count.
+            if not na(expired)
+                box.set_bgcolor(expired, color.new(color.purple, 95))
+                box.set_border_color(expired, color.new(color.purple, 45))
+                box.set_border_width(expired, 1)
+                box.set_text(expired, "Historical\nInvalidated\nDouble\nBottom\nPosition")
+                box.set_text_size(expired, size.small)
+                box.set_text_color(expired, color.new(color.white, 45))
+            if not na(expiredTwin)
+                box.set_bgcolor(expiredTwin, color.new(color.purple, 95))
+                box.set_border_color(expiredTwin, color.new(color.purple, 45))
+                box.set_border_width(expiredTwin, 1)
+                box.set_text(expiredTwin, "Historical\nInvalidated\nDouble\nBottom\nPosition")
+                box.set_text_size(expiredTwin, size.small)
+                box.set_text_color(expiredTwin, color.new(color.white, 45))
+        if array.size(bottomToRedBoxes) > 20
+            box.delete(array.shift(bottomToRedBoxes))
+            box oldTwin = array.shift(bottomToRedTwinBoxes)
+            if not na(oldTwin)
+                box.delete(oldTwin)
+        bottomToRedStartTime := na
+        bottomToRedLevel := na
+        // Only search again once a breakout is truly complete; Keep this zero-line range's original crossover history.
+        bottomYaoCompleted := true
+        bottomSearchStart := array.size(greenValues)
+        if not na(provisionalGreen1)
+            label.delete(provisionalGreen1)
+            provisionalGreen1 := na
+        if not na(provisionalGreen2)
+            label.delete(provisionalGreen2)
+            provisionalGreen2 := na
+        if not na(provisionalBottomPattern)
+            archiveProvisionalPattern(provisionalBottomPattern, false, true, bottomTentativeStopTime)
+            provisionalBottomPattern := na
+        if not na(provisionalBottomPatternLine)
+            line.delete(provisionalBottomPatternLine)
+            provisionalBottomPatternLine := na
+        if not na(provisionalBottomPriceLine)
+            line.delete(provisionalBottomPriceLine)
+            provisionalBottomPriceLine := na
+        if not na(provisionalBottomPriceLine242)
+            line.delete(provisionalBottomPriceLine242)
+            provisionalBottomPriceLine242 := na
+        if not na(provisionalBottomPriceLine382)
+            line.delete(provisionalBottomPriceLine382)
+            provisionalBottomPriceLine382 := na
+        if not na(provisionalBottomPriceLine500)
+            line.delete(provisionalBottomPriceLine500)
+            provisionalBottomPriceLine500 := na
+        clearProvisionalDrawing(provisionalUpLines, provisionalUpLabels)
+
+// If the same invalidated background group did not break through the original MACD extreme, remove it together with the faded historical breakout box after completion.
+if barstate.isconfirmed and array.size(invalidHistoryStarts) > 0
+    if zeroUp and array.size(bottomToRedBoxes) > 0
+        for offset = 0 to array.size(bottomToRedBoxes) - 1
+            int j = array.size(bottomToRedBoxes) - 1 - offset
+            box oldBox = array.get(bottomToRedBoxes, j)
+            if not na(oldBox) and array.includes(invalidHistoryStarts, box.get_left(oldBox))
+                box.delete(array.remove(bottomToRedBoxes, j))
+                box oldTwin = array.remove(bottomToRedTwinBoxes, j)
+                if not na(oldTwin)
+                    box.delete(oldTwin)
+    if zeroDown and array.size(topToGreenBoxes) > 0
+        for offset = 0 to array.size(topToGreenBoxes) - 1
+            int j = array.size(topToGreenBoxes) - 1 - offset
+            box oldBox = array.get(topToGreenBoxes, j)
+            if not na(oldBox) and array.includes(invalidHistoryStarts, box.get_left(oldBox))
+                box.delete(array.remove(topToGreenBoxes, j))
+                box oldTwin = array.remove(topToGreenTwinBoxes, j)
+                if not na(oldTwin)
+                    box.delete(oldTwin)
+    array.clear(invalidHistoryStarts)
+
+// Only when a deeper MACD green dot appears after a breakout, show the past replaced historical provisional double bottom.
+if barstate.isconfirmed and topYaoCompleted and redCross and outMacD > 0 and array.size(pendingTopHistoryLabels) > 0
+    int pendingTopCount = array.size(pendingTopHistoryLabels)
+    for offset = 0 to pendingTopCount - 1
+        int j = pendingTopCount - 1 - offset
+        float pastExtreme = array.get(pendingTopHistoryExtremes, j)
+        if not na(pastExtreme) and outMacD > pastExtreme
+            label.set_color(array.get(pendingTopHistoryLabels, j), color.new(color.red, 50))
+            label.set_textcolor(array.get(pendingTopHistoryLabels, j), color.white)
+            array.remove(pendingTopHistoryLabels, j)
+            array.remove(pendingTopHistoryExtremes, j)
+
+if barstate.isconfirmed and bottomYaoCompleted and greenCross and outMacD < 0 and array.size(pendingBottomHistoryLabels) > 0
+    int pendingCount = array.size(pendingBottomHistoryLabels)
+    for offset = 0 to pendingCount - 1
+        int j = pendingCount - 1 - offset
+        float pastExtreme = array.get(pendingBottomHistoryExtremes, j)
+        if not na(pastExtreme) and outMacD < pastExtreme
+            label.set_color(array.get(pendingBottomHistoryLabels, j), color.new(color.green, 50))
+            label.set_textcolor(array.get(pendingBottomHistoryLabels, j), color.white)
+            array.remove(pendingBottomHistoryLabels, j)
+            array.remove(pendingBottomHistoryExtremes, j)
+
+// Native candlestick main-chart background: Fill the whole bar vertically, do not draw a main-chart rectangle object.
+bool showMainYaoBg = highlightPane != "MACD sub-chart"
+// bgcolor Only highlight the currently unclosed bar; do not write undeletable colour blocks into confirmed history.
+bool topBgActive = showMainYaoBg and barstate.isrealtime and not barstate.isconfirmed and showTopGreenHighlight and not na(topToGreenStartTime) and outMacD > 0
+bool bottomBgActive = showMainYaoBg and barstate.isrealtime and not barstate.isconfirmed and showBottomRedHighlight and not na(bottomToRedStartTime) and outMacD < 0
+bgcolor(topBgActive ? color.new(color.yellow, 88) : bottomBgActive ? color.new(color.purple, 85) : na, title="Breakout Candlestick Main-Chart Background", force_overlay=true)
+
+// After an old provisional pattern is replaced by a new extreme, The historical background colour continues until the next opposite crossover point on the same side, or the zero line.
+if barstate.isconfirmed and array.size(historicalTentativeActive) > 0
+    for j = 0 to array.size(historicalTentativeActive) - 1
+        if array.get(historicalTentativeActive, j)
+            bool isTopHistory = array.get(historicalTentativeTops, j)
+            bool endHistory = isTopHistory ? (greenCross or outMacD <= 0) : (redCross or outMacD >= 0)
+            box historyMain = array.get(historicalTentativeMainBoxes, j)
+            box historyMacd = array.get(historicalTentativeMacdBoxes, j)
+            if not na(historyMain)
+                box.set_right(historyMain, time)
+            if not na(historyMacd)
+                box.set_right(historyMacd, time)
+            if endHistory
+                array.set(historicalTentativeActive, j, false)
+
+// Full-height vertical band: based on the visible bars or MACD value range plus a little padding, no rectangular border.
+// When "Show both" is selected, the main and sub-charts each have one band, but the two together count as only one group of signals.
+if barstate.islast
+    if highlightPane != "MACD sub-chart" and not na(visiblePriceHigh) and not na(visiblePriceLow)
+        float padPrice = math.max(visiblePriceHigh - visiblePriceLow, syminfo.mintick) * 0.08
+        if array.size(historicalTentativeMainBoxes) > 0
+            for i = 0 to array.size(historicalTentativeMainBoxes) - 1
+                box historyBox = array.get(historicalTentativeMainBoxes, i)
+                if not na(historyBox)
+                    box.set_top(historyBox, visiblePriceHigh + padPrice)
+                    box.set_bottom(historyBox, visiblePriceLow - padPrice)
+        if array.size(topToGreenBoxes) > 0
+            for i = 0 to array.size(topToGreenBoxes) - 1
+                box currentBox = array.get(topToGreenBoxes, i)
+                if not na(currentBox)
+                    box.set_top(currentBox, visiblePriceHigh + padPrice)
+                    box.set_bottom(currentBox, visiblePriceLow - padPrice)
+        if array.size(bottomToRedBoxes) > 0
+            for i = 0 to array.size(bottomToRedBoxes) - 1
+                box currentBox = array.get(bottomToRedBoxes, i)
+                if not na(currentBox)
+                    box.set_top(currentBox, visiblePriceHigh + padPrice)
+                    box.set_bottom(currentBox, visiblePriceLow - padPrice)
+    if highlightPane != "Candlestick main chart" and not na(visibleMacdHigh) and not na(visibleMacdLow)
+        float padMacd = math.max(visibleMacdHigh - visibleMacdLow, syminfo.mintick) * 0.08
+        if array.size(historicalTentativeMacdBoxes) > 0
+            for i = 0 to array.size(historicalTentativeMacdBoxes) - 1
+                box historyBox = array.get(historicalTentativeMacdBoxes, i)
+                if not na(historyBox)
+                    box.set_top(historyBox, visibleMacdHigh + padMacd)
+                    box.set_bottom(historyBox, visibleMacdLow - padMacd)
+        if highlightPane == "MACD sub-chart" and array.size(topToGreenBoxes) > 0
+            for i = 0 to array.size(topToGreenBoxes) - 1
+                box currentBox = array.get(topToGreenBoxes, i)
+                if not na(currentBox)
+                    box.set_top(currentBox, visibleMacdHigh + padMacd)
+                    box.set_bottom(currentBox, visibleMacdLow - padMacd)
+        if highlightPane == "MACD sub-chart" and array.size(bottomToRedBoxes) > 0
+            for i = 0 to array.size(bottomToRedBoxes) - 1
+                box currentBox = array.get(bottomToRedBoxes, i)
+                if not na(currentBox)
+                    box.set_top(currentBox, visibleMacdHigh + padMacd)
+                    box.set_bottom(currentBox, visibleMacdLow - padMacd)
+        if highlightPane == "Show both"
+            if array.size(topToGreenTwinBoxes) > 0
+                for i = 0 to array.size(topToGreenTwinBoxes) - 1
+                    box twinBox = array.get(topToGreenTwinBoxes, i)
+                    if not na(twinBox)
+                        box.set_top(twinBox, visibleMacdHigh + padMacd)
+                        box.set_bottom(twinBox, visibleMacdLow - padMacd)
+            if array.size(bottomToRedTwinBoxes) > 0
+                for i = 0 to array.size(bottomToRedTwinBoxes) - 1
+                    box twinBox = array.get(bottomToRedTwinBoxes, i)
+                    if not na(twinBox)
+                        box.set_top(twinBox, visibleMacdHigh + padMacd)
+                        box.set_bottom(twinBox, visibleMacdLow - padMacd)
+
+
+
+//==================================================
+
+// 14. Range-Completion Notifications
+
+//==================================================
+
+// When creating an alert in TradingView, the following four provisional events can be selected independently in the "Condition" menu.
+alertcondition(provisionalBottom1Event, title="Provisional Double Bottom: Point 1", message="{{ticker}} {{interval}}: Provisional Double Bottom Point 1 appears or updates (bar closed, not yet formally confirmed).")
+alertcondition(provisionalBottom2Event, title="Provisional Double Bottom: Point 2", message="{{ticker}} {{interval}}: Provisional Double Bottom Point 2 appears or updates (bar closed, not yet formally confirmed).")
+alertcondition(provisionalTop1Event, title="Provisional Double Top: Point 1", message="{{ticker}} {{interval}}: Provisional Double Top Point 1 appears or updates (bar closed, not yet formally confirmed).")
+alertcondition(provisionalTop2Event, title="Provisional Double Top: Point 2", message="{{ticker}} {{interval}}: Provisional Double Top Point 2 appears or updates (bar closed, not yet formally confirmed).")
+alertcondition(provisionalTopPatternEvent, title="Provisional Double Top Formed", message="{{ticker}} {{interval}}: Provisional Double Top similarity meets the settings (crossover bar closed, still awaiting MACD zero-line confirmation).")
+alertcondition(provisionalBottomPatternEvent, title="Provisional Double Bottom Formed", message="{{ticker}} {{interval}}: Provisional Double Bottom similarity meets the settings (crossover bar closed, still awaiting MACD zero-line confirmation).")
+
+// When a signal forms, it is sent directly via "any alert() function call"; A provisional signal is only confirmed once its crossover bar closes.
+if barstate.isconfirmed
+    if provisionalTopPatternEvent
+        alert("🔴 Provisional Double Top Formed |" + syminfo.ticker + " | " + timeframe.period + "| Waiting for MACD zero-line confirmation", alert.freq_all)
+    else if provisionalTop2Event
+        alert("🔴 Provisional Point 2 | MACD above zero line |" + syminfo.ticker + " | " + timeframe.period, alert.freq_all)
+    if provisionalBottomPatternEvent
+        alert("🟢 Provisional Double Bottom Formed |" + syminfo.ticker + " | " + timeframe.period + "| Waiting for MACD zero-line confirmation", alert.freq_all)
+    else if provisionalBottom2Event
+        alert("🟢 Provisional Point 2 | MACD below zero line |" + syminfo.ticker + " | " + timeframe.period, alert.freq_all)
+
+
+
+alertcondition(
+
+     zeroUp and barstate.isconfirmed,
+
+     title="Negative-Range Extreme Confirmation",
+
+     message="MACD negative range complete; the lowest green-dot extreme is confirmed.")
+
+
+
+alertcondition(
+
+     zeroDown and barstate.isconfirmed,
+
+     title="Positive-Range Extreme Confirmation",
+
+     message="MACD positive range complete; the highest red-dot extreme is confirmed.")
+
+//==================================================
+// 6.618 Custom extensions above: After touching 6.618, pre-build the whole-number /.386 /.618 levels from 7 to 10.
+// When the highest built level above 10 is touched again, automatically add the next ratio level by level.
+// Each group's extension ratio goes up to 20.0 at most (6.618 at most 40 extra lines after that), not just 20 more levels.
+// Still limit the total number of drawn objects, to avoid exceeding TradingView's line / label object limit.
+//==================================================
+if showAllFibo and array.size(watchedFiboLines) > 0
+    int extensionGroupId = na
+    bool extensionProvisional = false
+    // Only auto-extend the current latest provisional group; Only extend the latest confirmed group when there is no provisional group.
+    for i = 0 to array.size(watchedFiboLines) - 1
+        int candidateGroup = array.get(watchedFiboIds, i)
+        bool candidateProvisional = array.get(watchedFiboAlwaysVisible, i)
+        if na(extensionGroupId) or (candidateProvisional and not extensionProvisional) or (candidateProvisional == extensionProvisional and candidateGroup > extensionGroupId)
+            extensionGroupId := candidateGroup
+            extensionProvisional := candidateProvisional
+    if not na(extensionGroupId)
+        float extensionBase = na
+        float extensionOne = na
+        float extensionHighestRatio = na
+        float extensionHighestPrice = na
+        int extensionStartBar = na
+        int extensionEndBar = na
+        int extensionCount = 0
+        for i = 0 to array.size(watchedFiboLines) - 1
+            if array.get(watchedFiboIds, i) == extensionGroupId and array.get(watchedFiboAlwaysVisible, i) == extensionProvisional
+                float ratio = array.get(watchedFiboRatios, i)
+                if ratio == 0.0
+                    extensionBase := array.get(watchedFiboPrices, i)
+                if ratio == 1.0
+                    extensionOne := array.get(watchedFiboPrices, i)
+                if na(extensionHighestRatio) or ratio > extensionHighestRatio
+                    extensionHighestRatio := ratio
+                    extensionHighestPrice := array.get(watchedFiboPrices, i)
+                    extensionStartBar := array.get(watchedFiboOriginalX1, i)
+                    extensionEndBar := array.get(watchedFiboOriginalX2, i)
+                if ratio > 6.618
+                    extensionCount += 1
+        bool extensionUpward = extensionGroupId % 2 == 1
+        if not na(extensionBase) and not na(extensionOne) and not na(extensionHighestRatio) and extensionHighestRatio >= 6.618
+            for step = 0 to 39
+                bool touchedHighest = extensionUpward ? high >= extensionHighestPrice : low <= extensionHighestPrice
+                bool shouldExtend = (extensionHighestRatio < 10.0 and (extensionCount > 0 or touchedHighest)) or (extensionHighestRatio >= 10.0 and touchedHighest)
+                if not shouldExtend or extensionHighestRatio >= 20.0 or extensionCount >= 40 or array.size(watchedFiboLines) >= 420
+                    break
+                float nextRatio = nextAutoExtensionRatio(extensionHighestRatio)
+                float nextPrice = extensionBase + (extensionOne - extensionBase) * nextRatio
+                color nextColor = fiboDefaultColor(nextRatio, extensionUpward)
+                string prefix = extensionProvisional ? " Prov " : ""
+                line newLine = line.new(extensionStartBar, nextPrice, extensionEndBar, nextPrice, xloc=xloc.bar_index, color=color.new(nextColor, extensionProvisional ? 40 : 0), style=extensionProvisional ? line.style_dashed : line.style_solid, width=1, force_overlay=true)
+                label newLabel = label.new(extensionEndBar, nextPrice, fiboPriceLabel(prefix + str.tostring(nextRatio, "#.###"), nextPrice), xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, color=color.new(nextColor, extensionProvisional ? 75 : 70), textcolor=color.white, size=size.tiny, force_overlay=true)
+                if extensionProvisional
+                    if extensionUpward
+                        array.push(provisionalUpLines, newLine)
+                        array.push(provisionalUpLabels, newLabel)
+                        watchFiboGroup(provisionalUpLines, provisionalUpLabels, array.size(provisionalUpLines) - 1, 2, extensionBase, extensionOne, extensionUpward, extensionGroupId, true)
+                    else
+                        array.push(provisionalDownLines, newLine)
+                        array.push(provisionalDownLabels, newLabel)
+                        watchFiboGroup(provisionalDownLines, provisionalDownLabels, array.size(provisionalDownLines) - 1, 2, extensionBase, extensionOne, extensionUpward, extensionGroupId, true)
+                else if extensionUpward
+                    array.push(autoFiboLines, newLine)
+                    array.push(autoFiboLabels, newLabel)
+                    array.push(autoFiboRatios, nextRatio)
+                    array.push(autoFiboLineColors, nextColor)
+                    array.push(autoFiboLabelColors, nextColor)
+                    watchFiboGroup(autoFiboLines, autoFiboLabels, array.size(autoFiboLines) - 1, 0, extensionBase, extensionOne, extensionUpward, extensionGroupId, false)
+                else
+                    array.push(downFiboLines, newLine)
+                    array.push(downFiboLabels, newLabel)
+                    watchFiboGroup(downFiboLines, downFiboLabels, array.size(downFiboLines) - 1, 0, extensionBase, extensionOne, extensionUpward, extensionGroupId, false)
+                    if array.size(downFiboSizes) > 0
+                        int lastSizeIndex = array.size(downFiboSizes) - 1
+                        array.set(downFiboSizes, lastSizeIndex, array.get(downFiboSizes, lastSizeIndex) + 1)
+                extensionHighestRatio := nextRatio
+                extensionHighestPrice := nextPrice
+                extensionCount += 1
+
+
+//==================================================
+// Confirmed and Provisional FIBO all show every level at once; Alerts still only sound on an actual first touch.
+// When there is a provisional FIBO: the previous confirmed FIBO group's lines change to the left; the provisional FIBO stays at the right end.
+// The latest group (provisional or confirmed) is shown in full, The previous confirmed FIBO group only shows touched levels, placed on the left.
+// Older groups are hidden, but the original data and alert de-duplication records are kept.
+// varip Alert state prevents repeated ringing after a rollback within a bar; Newly created lines do not retroactively send touches from past bar ranges.
+//==================================================
+
+if barstate.isrealtime and (na(previousRealtimeBar) or previousRealtimeBar != bar_index)
+    // A new bar's first quote does not cross the previous bar's close, to avoid a gap being misjudged as a touch.
+    previousRealtimePrice := na
+
+if showAllFibo and array.size(watchedFiboLines) > 0
+    bool provisionalFiboActive = array.size(provisionalUpLines) > 0 or array.size(provisionalDownLines) > 0
+    int latestConfirmedFiboId = na
+    if barstate.islast
+        for fibIndex = 0 to array.size(watchedFiboLines) - 1
+            if not array.get(watchedFiboAlwaysVisible, fibIndex)
+                int groupId = array.get(watchedFiboIds, fibIndex)
+                if na(latestConfirmedFiboId) or groupId > latestConfirmedFiboId
+                    latestConfirmedFiboId := groupId
+    int previousConfirmedFiboId = na
+    if barstate.islast
+        for fibIndex = 0 to array.size(watchedFiboLines) - 1
+            if not array.get(watchedFiboAlwaysVisible, fibIndex)
+                int groupId = array.get(watchedFiboIds, fibIndex)
+                if groupId != latestConfirmedFiboId and (na(previousConfirmedFiboId) or groupId > previousConfirmedFiboId)
+                    previousConfirmedFiboId := groupId
+    for fibIndex = 0 to array.size(watchedFiboLines) - 1
+        line fibLine = array.get(watchedFiboLines, fibIndex)
+        label fibLabel = array.get(watchedFiboLabels, fibIndex)
+        bool isProvisional = array.get(watchedFiboAlwaysVisible, fibIndex)
+        int currentGroupId = array.get(watchedFiboIds, fibIndex)
+        bool isLatestConfirmed = not isProvisional and currentGroupId == latestConfirmedFiboId
+        bool isPreviousConfirmed = not isProvisional and (provisionalFiboActive ? isLatestConfirmed : currentGroupId == previousConfirmedFiboId)
+        bool isCurrentGroup = isProvisional or (isLatestConfirmed and not provisionalFiboActive)
+        // Historical bars only accumulate touch records, Drawing objects' appearance and position only need updating at the last bar.
+        if barstate.islast and not isProvisional
+            int originalStart = array.get(watchedFiboOriginalX1, fibIndex)
+            int originalEnd = array.get(watchedFiboOriginalX2, fibIndex)
+            if isPreviousConfirmed
+                // The previous confirmed FIBO group moves left: the original start acts as the right end, extend left by the set distance.
+                line.set_x1(fibLine, originalStart - fiboExtendBars)
+                line.set_x2(fibLine, originalStart)
+                label.set_x(fibLabel, originalStart - fiboExtendBars)
+                label.set_style(fibLabel, label.style_label_right)
+            else if isLatestConfirmed
+                // The latest confirmed FIBO: follows the latest bar, horizontal lines and price labels stay fixed 10 bars to the right.
+                // How the previous group and provisional FIBO are displayed is unaffected by this change.
+                int latestFiboRight = bar_index + 10
+                line.set_x1(fibLine, originalStart)
+                line.set_x2(fibLine, latestFiboRight)
+                label.set_x(fibLabel, latestFiboRight)
+                label.set_style(fibLabel, label.style_label_left)
+            else
+                line.set_x1(fibLine, originalStart)
+                line.set_x2(fibLine, originalEnd)
+                label.set_x(fibLabel, originalEnd)
+                label.set_style(fibLabel, label.style_label_left)
+        float fibPrice = array.get(watchedFiboPrices, fibIndex)
+        bool alreadyTouched = array.get(watchedFiboTouched, fibIndex)
+        bool touchingNow = low <= fibPrice and high >= fibPrice
+        if barstate.isrealtime
+            float alertRatio = array.get(watchedFiboRatios, fibIndex)
+            int alertWhole = int(math.floor(alertRatio + 0.0001))
+            bool isTpLevel = math.abs(alertRatio - 1.24) < 0.0005 or math.abs(alertRatio - 1.618) < 0.0005 or (alertWhole >= 2 and (math.abs(alertRatio - alertWhole) < 0.0005 or math.abs(alertRatio - (alertWhole + (alertWhole >= 7 ? 0.386 : 0.382))) < 0.0005 or math.abs(alertRatio - (alertWhole + 0.618)) < 0.0005))
+            string uniqueKey = str.tostring(currentGroupId) + ":" + str.tostring(alertRatio, "#.###")
+            bool armedBeforeUpdate = array.includes(armedFiboAlertKeys, uniqueKey)
+            if not armedBeforeUpdate
+                array.push(armedFiboAlertKeys, uniqueKey)
+            bool tickCrossedLevel = not na(previousRealtimePrice) and math.min(previousRealtimePrice, close) <= fibPrice and math.max(previousRealtimePrice, close) >= fibPrice
+            bool tickAtLevel = close == fibPrice
+            bool visibleBeforeTouch = isCurrentGroup or (isPreviousConfirmed and alreadyTouched)
+            // Only provisional FIBO TP levels get a first real-time touch reminder; do not backfill history, do not notify non-TP levels.
+            // Always judge first, then mark touched, to avoid missing the first touch on the same bar.
+            if isProvisional and isTpLevel and armedBeforeUpdate and visibleBeforeTouch and not alreadyTouched and (tickCrossedLevel or tickAtLevel) and not array.includes(notifiedFiboKeys, uniqueKey)
+                array.push(notifiedFiboKeys, uniqueKey)
+                int tpNumber = alertWhole >= 2 ? (math.abs(alertRatio - alertWhole) < 0.0005 ? alertWhole * 2 - 2 : alertWhole * 2 - 1) : 1
+                alert("🎯 Provisional FIBO TP" + str.tostring(tpNumber) + " First touch |" + syminfo.ticker + " | " + timeframe.period + "| FIBO " + str.tostring(alertRatio, "#.###") + "| Target " + str.tostring(fibPrice, format.mintick) + "| Current price " + str.tostring(close, format.mintick), alert.freq_all)
+        if not alreadyTouched and touchingNow
+            array.set(watchedFiboTouched, fibIndex, true)
+        if barstate.islast
+            color levelColor = array.get(watchedFiboColors, fibIndex)
+            // The previous group stays level-by-level: Only ratios actually touched (including the 0/1 anchors) can be shown.
+            if isCurrentGroup or (isPreviousConfirmed and (array.get(watchedFiboTouched, fibIndex) or touchingNow))
+                line.set_color(fibLine, color.new(levelColor, isProvisional ? 40 : 0))
+                label.set_color(fibLabel, color.new(levelColor, isProvisional ? 75 : 70))
+                label.set_textcolor(fibLabel, color.white)
+            else
+                line.set_color(fibLine, color.new(levelColor, 100))
+                label.set_color(fibLabel, color.new(levelColor, 100))
+                label.set_textcolor(fibLabel, color.new(color.white, 100))
+    // When a provisional group appears, switch to showing its TP; After confirmed confirmation, automatically switch back to the latest confirmed group.
+    if barstate.islast and array.size(confirmedTpFills) > 0
+        for tpIndex = 0 to array.size(confirmedTpFills) - 1
+            bool isProvisionalTp = array.get(confirmedTpFillProvisional, tpIndex)
+            bool showTpBand = provisionalFiboActive ? isProvisionalTp : not isProvisionalTp and array.get(confirmedTpFillGroups, tpIndex) == latestConfirmedFiboId
+            linefill.set_color(array.get(confirmedTpFills, tpIndex), color.new(color.aqua, showTpBand ? (isProvisionalTp ? 93 : 90) : 100))
+
+if barstate.isrealtime
+    previousRealtimePrice := close
+    previousRealtimeBar := bar_index
+
+// Only draw a vertical divider when both the "previous confirmed FIBO" and the "current provisional FIBO" exist.
+// Use the midpoint of the two groups' horizontal-line starts, and extend it up and down; adjust it together when the provisional group updates.
+if not na(fiboGroupDivider)
+    line.delete(fiboGroupDivider)
+    fiboGroupDivider := na
+if showAllFibo and (array.size(provisionalUpLines) > 0 or array.size(provisionalDownLines) > 0) and array.size(watchedFiboLines) > 0
+    int previousFiboStart = na
+    int provisionalFiboStart = na
+    int newestConfirmedId = na
+    for i = 0 to array.size(watchedFiboLines) - 1
+        if not array.get(watchedFiboAlwaysVisible, i)
+            int candidateId = array.get(watchedFiboIds, i)
+            if na(newestConfirmedId) or candidateId > newestConfirmedId
+                newestConfirmedId := candidateId
+    for i = 0 to array.size(watchedFiboLines) - 1
+        int startBar = array.get(watchedFiboOriginalX1, i)
+        if array.get(watchedFiboAlwaysVisible, i)
+            if na(provisionalFiboStart) or startBar < provisionalFiboStart
+                provisionalFiboStart := startBar
+        else if array.get(watchedFiboIds, i) == newestConfirmedId
+            if na(previousFiboStart) or startBar > previousFiboStart
+                previousFiboStart := startBar
+    if not na(previousFiboStart) and not na(provisionalFiboStart)
+        int dividerBar = previousFiboStart < provisionalFiboStart ? int(math.floor((previousFiboStart + provisionalFiboStart) / 2.0)) : provisionalFiboStart - 1
+        fiboGroupDivider := line.new(x1=dividerBar, y1=low, x2=dividerBar, y2=high, xloc=xloc.bar_index, extend=extend.both, color=color.new(color.silver, 55), style=line.style_dashed, width=1, force_overlay=true)
+
+// Bright-blue horizontal lines have a fixed length from creation: provisional / latest confirmed to the left; historical confirmed groups to the right.
+// No longer update the endpoints on every bar, to avoid wrongly changing a leftward reference line back to rightward, overlapping the original FIBO.
+
+//==================================================
+// V84 | bottom right MTF Four-Timeframe Guide Table (purely static explanation, does not affect any signal)
+// Shown on the candlestick main chart via force_overlay, MACD still stays in its own sub-chart.
+// Only built / filled in at the last bar, to avoid redrawing on every historical bar.
+//==================================================
+showTimeframeGuide = input.bool(true, "Show the MTF timeframe guide table at the bottom right", group="MTF Four-Timeframe Guide Table")
+timeframeGuideWidth = input.int(3, "Table single-column width (main chart %)", minval=2, maxval=8, group="MTF Four-Timeframe Guide Table")
+timeframeGuideTransparency = input.int(60, "Table background transparency (%)", minval=0, maxval=100, group="MTF Four-Timeframe Guide Table")
+var table timeframeGuide = na
+if barstate.islast
+    if showTimeframeGuide
+        if na(timeframeGuide)
+            timeframeGuide := table.new(position.bottom_right, 4, 3, bgcolor=color.new(color.black, 100), frame_color=color.new(color.black, 100), frame_width=0, border_color=color.rgb(15, 15, 18), border_width=1, force_overlay=true)
+        color cardBg = color.new(color.rgb(17, 17, 20), timeframeGuideTransparency)
+        color titleWhite = color.rgb(245, 245, 245)
+        color mutedGray = color.rgb(165, 165, 172)
+        table.cell(timeframeGuide, 0, 0, "1D", text_color=color.rgb(91, 179, 250), text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg, width=timeframeGuideWidth)
+        table.cell(timeframeGuide, 1, 0, "4H", text_color=color.rgb(20, 181, 99), text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg, width=timeframeGuideWidth)
+        table.cell(timeframeGuide, 2, 0, "1H", text_color=color.rgb(210, 91, 34), text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg, width=timeframeGuideWidth)
+        table.cell(timeframeGuide, 3, 0, "15M", text_color=color.rgb(161, 163, 170), text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg, width=timeframeGuideWidth)
+        table.cell(timeframeGuide, 0, 1, "Direction", text_color=titleWhite, text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg)
+        table.cell(timeframeGuide, 1, 1, "Main Axis", text_color=titleWhite, text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg)
+        table.cell(timeframeGuide, 2, 1, "Signal", text_color=titleWhite, text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg)
+        table.cell(timeframeGuide, 3, 1, "Execution", text_color=titleWhite, text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg)
+        table.cell(timeframeGuide, 0, 2, "Major Trend", text_color=mutedGray, text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg)
+        table.cell(timeframeGuide, 1, 2, "Structure/FIBO", text_color=mutedGray, text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg)
+        table.cell(timeframeGuide, 2, 2, "Double Top/Bottom", text_color=mutedGray, text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg)
+        table.cell(timeframeGuide, 3, 2, "Entry/Exit", text_color=mutedGray, text_size=size.tiny, text_halign=text.align_center, bgcolor=cardBg)
+    else if not na(timeframeGuide)
+        table.delete(timeframeGuide)
+        timeframeGuide := na

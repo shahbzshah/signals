@@ -1,0 +1,959 @@
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  LineSeries,
+  LineStyle,
+  TickMarkType,
+  createChart,
+  createSeriesMarkers,
+  type CandlestickData,
+  type IChartApi,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type LineData,
+  type LogicalRange,
+  type SeriesMarker,
+  type Time,
+  type UTCTimestamp,
+  type WhitespaceData,
+} from 'lightweight-charts';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AnalysisSnapshot } from '../data/protocol';
+import { lowerBoundSignalBar } from '../data/protocol';
+import {
+  clamp,
+  formatDate,
+  formatMacd,
+  formatPrice,
+  formatSignedPrice,
+  formatTime,
+  utcParts,
+} from '../lib/format';
+
+const BULL = '#1FA971';
+const BEAR = '#D94B57';
+const MUTED = '#8B94A5';
+const GRID = '#151920';
+const HAIRLINE = '#222731';
+const GOLD = '#C9A227';
+
+const BULL_VOLUME = 'rgba(31, 169, 113, 0.16)';
+const BEAR_VOLUME = 'rgba(217, 75, 87, 0.16)';
+
+const WINDOW_SIZE = 200;
+const VISIBLE_BARS = 150;
+const PAN_MARGIN = 60;
+const PAN_SHIFT = 100;
+
+interface ChartWorkspaceProps {
+  data: AnalysisSnapshot;
+  replayActive: boolean;
+  replayPlaying: boolean;
+  replayCursor: number;
+  focusToken: number;
+  focusBar: number | null;
+}
+
+interface SeriesBundle {
+  candles: ISeriesApi<'Candlestick'>;
+  volume: ISeriesApi<'Histogram'>;
+  macdGreen: ISeriesApi<'Line'>;
+  macdRed: ISeriesApi<'Line'>;
+  macdSignal: ISeriesApi<'Line'>;
+  extremeGreen: ISeriesApi<'Line'>;
+  extremeRed: ISeriesApi<'Line'>;
+  markers: ISeriesMarkersPluginApi<Time>;
+}
+
+interface MacdState {
+  time: number | null;
+  green: boolean | null;
+  macd: number;
+  valid: boolean;
+}
+
+function tickMark(time: Time, type: TickMarkType): string | null {
+  if (typeof time !== 'number') return null;
+  const { year, month, day, hours, minutes } = utcParts(time);
+  const monthName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][
+    month
+  ] ?? '';
+  switch (type) {
+    case TickMarkType.Year:
+      return String(year);
+    case TickMarkType.Month:
+      return `${monthName} '${String(year).slice(2)}`;
+    case TickMarkType.DayOfMonth:
+      return `${String(day).padStart(2, '0')} ${monthName}`;
+    case TickMarkType.Time:
+      return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+    case TickMarkType.TimeWithSeconds:
+      return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+    default:
+      return null;
+  }
+}
+
+interface BuiltWindow {
+  candles: CandlestickData<UTCTimestamp>[];
+  volume: { time: UTCTimestamp; value: number; color: string }[];
+  green: (LineData<UTCTimestamp> | WhitespaceData<UTCTimestamp>)[];
+  red: (LineData<UTCTimestamp> | WhitespaceData<UTCTimestamp>)[];
+  signal: (LineData<UTCTimestamp> | WhitespaceData<UTCTimestamp>)[];
+  macdState: MacdState;
+}
+
+function buildWindow(data: AnalysisSnapshot, start: number, end: number): BuiltWindow {
+  const candles: CandlestickData<UTCTimestamp>[] = [];
+  const volume: { time: UTCTimestamp; value: number; color: string }[] = [];
+  const green: (LineData<UTCTimestamp> | WhitespaceData<UTCTimestamp>)[] = [];
+  const red: (LineData<UTCTimestamp> | WhitespaceData<UTCTimestamp>)[] = [];
+  const signal: (LineData<UTCTimestamp> | WhitespaceData<UTCTimestamp>)[] = [];
+
+  const value = (index: number) => data.macd[index] ?? Number.NaN;
+  const signalValue = (index: number) => data.signal[index] ?? Number.NaN;
+  const valid = (index: number) =>
+    Number.isFinite(value(index)) && Number.isFinite(signalValue(index));
+  const isGreen = (index: number) => value(index) >= signalValue(index);
+
+  for (let index = start; index < end; index += 1) {
+    const time = data.time[index] as UTCTimestamp;
+    const open = data.open[index] ?? 0;
+    const close = data.close[index] ?? 0;
+
+    candles.push({
+      time,
+      open,
+      high: data.high[index] ?? 0,
+      low: data.low[index] ?? 0,
+      close,
+    });
+    volume.push({
+      time,
+      value: data.volume[index] ?? 0,
+      color: close >= open ? BULL_VOLUME : BEAR_VOLUME,
+    });
+
+    if (!valid(index)) {
+      green.push({ time });
+      red.push({ time });
+      signal.push({ time });
+      continue;
+    }
+
+    const macd = value(index);
+    const sig = signalValue(index);
+    const currentGreen = isGreen(index);
+    const nextValid = index + 1 < end && valid(index + 1);
+    const nextGreen = nextValid ? isGreen(index + 1) : currentGreen;
+
+    // A value at the pivot bar lets the newly-coloured line join the previous
+    // segment without a one-bar gap. The other series ends at the pivot.
+    if (currentGreen || (!currentGreen && nextValid && nextGreen)) {
+      green.push({ time, value: macd });
+    } else {
+      green.push({ time });
+    }
+
+    if (!currentGreen || (currentGreen && nextValid && !nextGreen)) {
+      red.push({ time, value: macd });
+    } else {
+      red.push({ time });
+    }
+
+    signal.push({ time, value: sig });
+  }
+
+  const lastIndex = end - 1;
+  const macdState: MacdState = valid(lastIndex)
+    ? {
+        time: data.time[lastIndex] ?? null,
+        green: isGreen(lastIndex),
+        macd: value(lastIndex),
+        valid: true,
+      }
+    : { time: null, green: null, macd: 0, valid: false };
+
+  return { candles, volume, green, red, signal, macdState };
+}
+
+interface ExtremeDots {
+  green: LineData<UTCTimestamp>[];
+  red: LineData<UTCTimestamp>[];
+}
+
+function buildExtremeDots(data: AnalysisSnapshot, start: number, end: number): ExtremeDots {
+  const greenMap = new Map<number, number>();
+  const redMap = new Map<number, number>();
+  const signals = data.signals;
+  const from = lowerBoundSignalBar(signals, start);
+  const to = lowerBoundSignalBar(signals, end);
+  const windowStartTime = data.time[start] ?? 0;
+  const windowEndTime = data.time[end - 1] ?? 0;
+
+  for (let index = from; index < to; index += 1) {
+    const extremeTime = signals.extremeTime[index] ?? 0;
+    if (!Number.isFinite(extremeTime)) continue;
+    if (extremeTime < windowStartTime || extremeTime > windowEndTime) continue;
+    const extremeMacd = signals.extremeMacd[index] ?? 0;
+    if (signals.action[index] === 1) greenMap.set(extremeTime, extremeMacd);
+    else redMap.set(extremeTime, extremeMacd);
+  }
+
+  const toData = (map: Map<number, number>): LineData<UTCTimestamp>[] =>
+    [...map.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([time, value]) => ({ time: time as UTCTimestamp, value }));
+
+  return { green: toData(greenMap), red: toData(redMap) };
+}
+
+function buildMarkers(data: AnalysisSnapshot, start: number, end: number): SeriesMarker<Time>[] {
+  const markers: SeriesMarker<Time>[] = [];
+  const signals = data.signals;
+  const from = lowerBoundSignalBar(signals, start);
+  const to = lowerBoundSignalBar(signals, end);
+
+  for (let index = from; index < to; index += 1) {
+    const buy = signals.action[index] === 1;
+    markers.push({
+      time: (signals.time[index] ?? 0) as UTCTimestamp,
+      position: buy ? 'belowBar' : 'aboveBar',
+      color: buy ? BULL : BEAR,
+      shape: buy ? 'arrowUp' : 'arrowDown',
+      size: 1,
+    });
+  }
+
+  return markers;
+}
+
+export function ChartWorkspace({
+  data,
+  replayActive,
+  replayPlaying,
+  replayCursor,
+  focusToken,
+  focusBar,
+}: ChartWorkspaceProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const bundleRef = useRef<SeriesBundle | null>(null);
+  const dataRef = useRef<AnalysisSnapshot | null>(null);
+  const windowRef = useRef({ start: 0, end: 0 });
+  const macdStateRef = useRef<MacdState>({ time: null, green: null, macd: 0, valid: false });
+  const nextSignalRef = useRef(0);
+  const lastCursorRef = useRef(-1);
+  const followRef = useRef(true);
+  const internalRef = useRef(false);
+  const replayRef = useRef(replayActive);
+  const cursorRef = useRef(replayCursor);
+  const focusAnimationRef = useRef<number | null>(null);
+  const macdOverlayRef = useRef<HTMLDivElement>(null);
+  const playheadRef = useRef<HTMLDivElement>(null);
+  const [hoveredBar, setHoveredBar] = useState<number | null>(null);
+
+  replayRef.current = replayActive;
+  cursorRef.current = replayCursor;
+
+  const activeBar = replayActive ? clamp(replayCursor, 0, data.bars - 1) : data.bars - 1;
+  const displayBar = clamp(hoveredBar ?? activeBar, 0, data.bars - 1);
+
+  const updatePlayhead = useCallback(() => {
+    const chart = chartRef.current;
+    const playhead = playheadRef.current;
+    const current = dataRef.current;
+    if (!chart || !playhead || !current) return;
+
+    if (!replayRef.current) {
+      playhead.style.opacity = '0';
+      return;
+    }
+
+    const cursor = clamp(cursorRef.current, 0, current.bars - 1);
+    const x = chart.timeScale().timeToCoordinate(current.time[cursor] as UTCTimestamp);
+    if (x === null) {
+      playhead.style.opacity = '0';
+      return;
+    }
+    playhead.style.opacity = '1';
+    playhead.style.transform = `translateX(${Math.round(x)}px)`;
+  }, []);
+
+  const updateOverlayGeometry = useCallback(() => {
+    const chart = chartRef.current;
+    const overlay = macdOverlayRef.current;
+    if (!chart || !overlay) return;
+    const height = chart.panes()[0]?.getHeight() ?? 0;
+    overlay.style.top = `${height}px`;
+  }, []);
+
+  const updateMarkers = useCallback((start: number, end: number) => {
+    const bundle = bundleRef.current;
+    const current = dataRef.current;
+    if (!bundle || !current) return;
+
+    const safeStart = Math.max(0, Math.min(start, current.bars));
+    const safeEnd = Math.max(safeStart, Math.min(end, current.bars));
+    if (safeEnd <= safeStart) {
+      bundle.markers.setMarkers([]);
+      bundle.extremeGreen.setData([]);
+      bundle.extremeRed.setData([]);
+      return;
+    }
+
+    bundle.markers.setMarkers(buildMarkers(current, safeStart, safeEnd));
+    const dots = buildExtremeDots(current, safeStart, safeEnd);
+    bundle.extremeGreen.setData(dots.green);
+    bundle.extremeRed.setData(dots.red);
+  }, []);
+
+  const updateArrows = useCallback((start: number, end: number) => {
+    const bundle = bundleRef.current;
+    const current = dataRef.current;
+    if (!bundle || !current) return;
+    const safeStart = Math.max(0, Math.min(start, current.bars));
+    const safeEnd = Math.max(safeStart, Math.min(end, current.bars));
+    bundle.markers.setMarkers(buildMarkers(current, safeStart, safeEnd));
+  }, []);
+
+  const applyWindow = useCallback(
+    (
+      start: number,
+      end: number,
+      options: { preserve?: boolean; visibleBars?: number } = {},
+    ) => {
+      const chart = chartRef.current;
+      const bundle = bundleRef.current;
+      const current = dataRef.current;
+      if (!chart || !bundle || !current) return;
+      if (end <= start) return;
+
+      internalRef.current = true;
+      const previous = windowRef.current;
+      const previousRange = chart.timeScale().getVisibleLogicalRange();
+
+      const built = buildWindow(current, start, end);
+      bundle.candles.setData(built.candles);
+      bundle.volume.setData(built.volume);
+      bundle.macdGreen.setData(built.green);
+      bundle.macdRed.setData(built.red);
+      bundle.macdSignal.setData(built.signal);
+      macdStateRef.current = built.macdState;
+
+      windowRef.current = { start, end };
+      nextSignalRef.current = lowerBoundSignalBar(current.signals, start);
+      updateMarkers(start, end);
+
+      const length = end - start;
+      const visible =
+        options.visibleBars !== undefined ? Math.min(options.visibleBars, length) : null;
+
+      if (visible !== null) {
+        const from = Math.max(0, length - visible - 2);
+        chart.timeScale().setVisibleLogicalRange({ from, to: length + 2 });
+      } else if (options.preserve && previousRange) {
+        const shift = previous.start - start;
+        chart.timeScale().setVisibleLogicalRange({
+          from: previousRange.from + shift,
+          to: previousRange.to + shift,
+        });
+      }
+
+      internalRef.current = false;
+      updatePlayhead();
+    },
+    [updateMarkers, updatePlayhead],
+  );
+
+  const centerOnBar = useCallback(
+    (barIndex: number, smooth: boolean) => {
+      const chart = chartRef.current;
+      const current = dataRef.current;
+      if (!chart || !current) return;
+      const target = clamp(barIndex, 0, current.bars - 1);
+      const { start, end } = windowRef.current;
+      const length = end - start;
+
+      if (target < start || target >= end) {
+        const windowStart = clamp(
+          target - Math.floor(WINDOW_SIZE * 0.45),
+          0,
+          Math.max(0, current.bars - WINDOW_SIZE),
+        );
+        const windowEnd = Math.min(current.bars, windowStart + WINDOW_SIZE);
+        applyWindow(windowStart, windowEnd, {});
+      }
+
+      const local = target - windowRef.current.start;
+      const span = Math.min(VISIBLE_BARS, length);
+      const from = clamp(local - Math.floor(span / 2), 0, Math.max(0, length - span));
+      const to = from + span;
+
+      if (!smooth) {
+        internalRef.current = true;
+        chart.timeScale().setVisibleLogicalRange({ from, to });
+        internalRef.current = false;
+        return;
+      }
+
+      if (focusAnimationRef.current !== null) {
+        cancelAnimationFrame(focusAnimationRef.current);
+      }
+      const startRange = chart.timeScale().getVisibleLogicalRange();
+      if (!startRange) return;
+      const startedAt = performance.now();
+      const duration = 180;
+      internalRef.current = true;
+
+      const step = (now: number) => {
+        const progress = clamp((now - startedAt) / duration, 0, 1);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        const animate = chartRef.current;
+        if (!animate) return;
+        animate.timeScale().setVisibleLogicalRange({
+          from: startRange.from + (from - startRange.from) * eased,
+          to: startRange.to + (to - startRange.to) * eased,
+        });
+        updatePlayhead();
+        if (progress < 1) {
+          focusAnimationRef.current = requestAnimationFrame(step);
+        } else {
+          focusAnimationRef.current = null;
+          internalRef.current = false;
+        }
+      };
+
+      focusAnimationRef.current = requestAnimationFrame(step);
+    },
+    [applyWindow, updatePlayhead],
+  );
+
+  const followToEdge = useCallback(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const range = chart.timeScale().getVisibleLogicalRange();
+    if (!range) return;
+    const { start, end } = windowRef.current;
+    const length = end - start;
+    const span = Math.max(30, range.to - range.from);
+    internalRef.current = true;
+    chart.timeScale().setVisibleLogicalRange({ from: length + 3 - span, to: length + 3 });
+    internalRef.current = false;
+  }, []);
+
+  const appendMacd = useCallback((index: number) => {
+    const bundle = bundleRef.current;
+    const current = dataRef.current;
+    if (!bundle || !current) return;
+
+    const time = current.time[index] as UTCTimestamp;
+    const macd = current.macd[index] ?? Number.NaN;
+    const sig = current.signal[index] ?? Number.NaN;
+    const previous = macdStateRef.current;
+
+    if (!Number.isFinite(macd) || !Number.isFinite(sig)) {
+      bundle.macdGreen.update({ time });
+      bundle.macdRed.update({ time });
+      bundle.macdSignal.update({ time });
+      macdStateRef.current = { time: null, green: null, macd: 0, valid: false };
+      return;
+    }
+
+    const green = macd >= sig;
+    const previousTime = index > 0 ? (current.time[index - 1] as UTCTimestamp) : null;
+
+    if (green) {
+      if (previous.valid && previous.green === false && previous.time === previousTime) {
+        bundle.macdGreen.update({
+          time: previous.time as UTCTimestamp,
+          value: previous.macd,
+        });
+      }
+      bundle.macdGreen.update({ time, value: macd });
+      bundle.macdRed.update({ time });
+    } else {
+      if (previous.valid && previous.green === true && previous.time === previousTime) {
+        bundle.macdRed.update({ time: previous.time as UTCTimestamp, value: previous.macd });
+      }
+      bundle.macdRed.update({ time, value: macd });
+      bundle.macdGreen.update({ time });
+    }
+
+    bundle.macdSignal.update({ time, value: sig });
+    macdStateRef.current = { time: current.time[index] ?? null, green, macd, valid: true };
+  }, []);
+
+  const appendBar = useCallback(
+    (index: number) => {
+      const bundle = bundleRef.current;
+      const current = dataRef.current;
+      if (!bundle || !current) return;
+
+      const time = current.time[index] as UTCTimestamp;
+      const open = current.open[index] ?? 0;
+      const close = current.close[index] ?? 0;
+      bundle.candles.update({
+        time,
+        open,
+        high: current.high[index] ?? 0,
+        low: current.low[index] ?? 0,
+        close,
+      });
+      bundle.volume.update({
+        time,
+        value: current.volume[index] ?? 0,
+        color: close >= open ? BULL_VOLUME : BEAR_VOLUME,
+      });
+      appendMacd(index);
+      windowRef.current = { start: windowRef.current.start, end: index + 1 };
+
+      const signals = current.signals;
+      let next = nextSignalRef.current;
+      while (next < signals.count && (signals.barIndex[next] ?? 0) <= index) next += 1;
+      if (next !== nextSignalRef.current) {
+        nextSignalRef.current = next;
+        updateArrows(windowRef.current.start, index + 1);
+      }
+
+      // Keep the replay window bounded. One periodic rebuild every
+      // WINDOW_SIZE bars is cheaper than growing a 353k-point series.
+      if (index + 1 - windowRef.current.start > WINDOW_SIZE * 2) {
+        const nextStart = Math.max(0, index + 1 - WINDOW_SIZE);
+        applyWindow(nextStart, index + 1, { preserve: !followRef.current });
+        if (followRef.current) followToEdge();
+        updatePlayhead();
+      }
+    },
+    [appendMacd, applyWindow, followToEdge, updateArrows, updatePlayhead],
+  );
+
+  // Create the chart once.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const chart = createChart(container, {
+      autoSize: true,
+      layout: {
+        background: { type: ColorType.Solid, color: '#0B0D10' },
+        textColor: MUTED,
+        fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+        fontSize: 10,
+        attributionLogo: false,
+        panes: {
+          enableResize: true,
+          separatorColor: HAIRLINE,
+          separatorHoverColor: '#3B4350',
+        },
+      },
+      grid: {
+        vertLines: { color: GRID },
+        horzLines: { color: GRID },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: {
+          color: '#3B4350',
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: '#1B2028',
+        },
+        horzLine: {
+          color: '#3B4350',
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: '#1B2028',
+        },
+      },
+      rightPriceScale: {
+        borderColor: HAIRLINE,
+        scaleMargins: { top: 0.08, bottom: 0.24 },
+      },
+      timeScale: {
+        borderColor: HAIRLINE,
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 4,
+        barSpacing: 8,
+        minBarSpacing: 0.5,
+        tickMarkFormatter: tickMark,
+      },
+      localization: {
+        locale: 'en-US',
+        timeFormatter: (time: Time) =>
+          typeof time === 'number' ? `${formatDate(time)} ${formatTime(time)} UTC` : '',
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        axisPressedMouseMove: { time: true, price: true },
+        mouseWheel: true,
+        pinch: true,
+      },
+    });
+
+    const candles = chart.addSeries(
+      CandlestickSeries,
+      {
+        upColor: BULL,
+        downColor: BEAR,
+        borderVisible: false,
+        wickUpColor: BULL,
+        wickDownColor: BEAR,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+      },
+      0,
+    );
+
+    const volume = chart.addSeries(
+      HistogramSeries,
+      {
+        priceScaleId: '',
+        priceLineVisible: false,
+        lastValueVisible: false,
+        priceFormat: { type: 'volume' },
+      },
+      0,
+    );
+    volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+
+    const macdGreen = chart.addSeries(
+      LineSeries,
+      {
+        color: BULL,
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+      },
+      1,
+    );
+    const macdRed = chart.addSeries(
+      LineSeries,
+      {
+        color: BEAR,
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+      },
+      1,
+    );
+    const macdSignal = chart.addSeries(
+      LineSeries,
+      {
+        color: MUTED,
+        lineWidth: 1,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+      },
+      1,
+    );
+    macdGreen.createPriceLine({
+      price: 0,
+      color: '#343B47',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: false,
+      title: '',
+    });
+
+    const extremeGreen = chart.addSeries(
+      LineSeries,
+      {
+        color: BULL,
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: 2.5,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      },
+      1,
+    );
+    const extremeRed = chart.addSeries(
+      LineSeries,
+      {
+        color: BEAR,
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: 2.5,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      },
+      1,
+    );
+
+    const markers = createSeriesMarkers(candles, []);
+
+    chart.priceScale('right', 0).applyOptions({
+      borderColor: HAIRLINE,
+      scaleMargins: { top: 0.08, bottom: 0.24 },
+    });
+    chart.priceScale('right', 1).applyOptions({
+      borderColor: HAIRLINE,
+      scaleMargins: { top: 0.18, bottom: 0.12 },
+    });
+
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(7);
+    panes[1]?.setStretchFactor(3);
+
+    bundleRef.current = {
+      candles,
+      volume,
+      macdGreen,
+      macdRed,
+      macdSignal,
+      extremeGreen,
+      extremeRed,
+      markers,
+    };
+    chartRef.current = chart;
+
+    const handleRange = (range: LogicalRange | null) => {
+      if (!range || internalRef.current) return;
+      updatePlayhead();
+      const current = dataRef.current;
+      if (!current) return;
+      const { start, end } = windowRef.current;
+      const length = end - start;
+      if (length <= 0) return;
+
+      if (replayRef.current) {
+        followRef.current = range.to >= length - 10;
+        if (range.from < PAN_MARGIN && start > 0) {
+          applyWindow(Math.max(0, start - PAN_SHIFT), end, { preserve: true });
+        }
+        return;
+      }
+
+      if (range.from < PAN_MARGIN && start > 0) {
+        const nextStart = Math.max(0, start - PAN_SHIFT);
+        const nextEnd = Math.min(current.bars, nextStart + WINDOW_SIZE);
+        applyWindow(nextStart, nextEnd, { preserve: true });
+      } else if (range.to > length - PAN_MARGIN && end < current.bars) {
+        const nextEnd = Math.min(current.bars, end + PAN_SHIFT);
+        const nextStart = Math.max(0, nextEnd - WINDOW_SIZE);
+        applyWindow(nextStart, nextEnd, { preserve: true });
+      }
+    };
+
+    const handleCrosshair = (param: { point?: unknown; time?: unknown; logical?: number | null }) => {
+      if (!param.point || param.time === undefined || param.logical === null || param.logical === undefined) {
+        setHoveredBar(null);
+        return;
+      }
+      const current = dataRef.current;
+      if (!current) return;
+      const { start, end } = windowRef.current;
+      const local = Math.round(Number(param.logical));
+      if (local < 0 || local >= end - start) {
+        setHoveredBar(null);
+        return;
+      }
+      setHoveredBar(clamp(start + local, 0, current.bars - 1));
+    };
+
+    chart.subscribeCrosshairMove(handleCrosshair);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handleRange);
+    chart.timeScale().subscribeSizeChange(updateOverlayGeometry);
+
+    updateOverlayGeometry();
+    const observer = new ResizeObserver(() => {
+      updateOverlayGeometry();
+      updatePlayhead();
+    });
+    observer.observe(container);
+
+    return () => {
+      observer.disconnect();
+      chart.timeScale().unsubscribeSizeChange(updateOverlayGeometry);
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRange);
+      chart.unsubscribeCrosshairMove(handleCrosshair);
+      if (focusAnimationRef.current !== null) cancelAnimationFrame(focusAnimationRef.current);
+      bundleRef.current = null;
+      chartRef.current = null;
+      chart.remove();
+    };
+  }, [applyWindow, updateOverlayGeometry, updatePlayhead]);
+
+  // Rebuild the visible window when the dataset/timeframe/analysis changes.
+  useEffect(() => {
+    dataRef.current = data;
+    setHoveredBar(null);
+    if (focusAnimationRef.current !== null) {
+      cancelAnimationFrame(focusAnimationRef.current);
+      focusAnimationRef.current = null;
+    }
+
+    if (replayActive) {
+      const end = clamp(replayCursor + 1, 1, data.bars);
+      const start = Math.max(0, end - WINDOW_SIZE);
+      applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
+      lastCursorRef.current = replayCursor;
+      followRef.current = true;
+    } else {
+      const end = data.bars;
+      const start = Math.max(0, end - WINDOW_SIZE);
+      applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
+      lastCursorRef.current = -1;
+      followRef.current = true;
+    }
+    // replayCursor is intentionally read at rebuild time; cursor changes are
+    // handled incrementally by the effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, replayActive, applyWindow]);
+
+  // Follow the replay cursor: append one bar at a time, or rebuild after a seek.
+  useEffect(() => {
+    if (!replayActive) return;
+    const current = dataRef.current;
+    if (!current) return;
+    const target = clamp(replayCursor, 0, current.bars - 1);
+    const previous = lastCursorRef.current;
+    if (previous < 0) return;
+    if (target === previous) return;
+
+    performance.mark('diag:cursor:start');
+    if (target === previous + 1) {
+      appendBar(target);
+    } else if (target > previous + 1 && target - previous <= 24) {
+      for (let index = previous + 1; index <= target; index += 1) appendBar(index);
+    } else {
+      const end = target + 1;
+      const start = Math.max(0, end - WINDOW_SIZE);
+      applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
+      followRef.current = true;
+    }
+    if (followRef.current) followToEdge();
+    lastCursorRef.current = target;
+    updatePlayhead();
+    performance.mark('diag:cursor:end');
+    performance.measure('diag:cursor', 'diag:cursor:start', 'diag:cursor:end');
+  }, [replayCursor, replayActive, appendBar, applyWindow, followToEdge, updatePlayhead]);
+
+  useEffect(() => {
+    if (!replayActive) return;
+    updatePlayhead();
+  }, [replayActive, replayCursor, updatePlayhead]);
+
+  // Replaying only appends arrows. Extreme dots are refreshed once the
+  // operator pauses or steps, which keeps the hot loop allocation-light.
+  useEffect(() => {
+    if (!replayActive || replayPlaying) return;
+    updateMarkers(windowRef.current.start, windowRef.current.end);
+  }, [replayActive, replayPlaying, replayCursor, updateMarkers]);
+
+  // Rail click / jump-to-signal focus.
+  useEffect(() => {
+    if (!focusToken || focusBar === null || replayActive) return;
+    centerOnBar(focusBar, true);
+  }, [focusToken, focusBar, replayActive, centerOnBar]);
+
+  const open = data.open[displayBar] ?? 0;
+  const high = data.high[displayBar] ?? 0;
+  const low = data.low[displayBar] ?? 0;
+  const close = data.close[displayBar] ?? 0;
+  const previousClose = displayBar > 0 ? (data.close[displayBar - 1] ?? close) : close;
+  const change = close - previousClose;
+  const changePercent = previousClose === 0 ? 0 : (change / previousClose) * 100;
+  const volume = data.volume[displayBar] ?? 0;
+  const macd = data.macd[displayBar] ?? Number.NaN;
+  const signal = data.signal[displayBar] ?? Number.NaN;
+  const macdGreen = Number.isFinite(macd) && Number.isFinite(signal) && macd >= signal;
+  const displayTime = data.time[displayBar] ?? 0;
+
+  return (
+    <div className="chart-shell relative h-full w-full overflow-hidden bg-canvas">
+      <div ref={containerRef} className="absolute inset-0" aria-label="XAU/USD price and MACD chart" />
+
+      <div className="pointer-events-none absolute left-3 top-2 z-10 select-none">
+        <div className="flex items-baseline gap-2">
+          <span className="text-label font-semibold tracking-[0.08em] text-ink">XAU/USD</span>
+          <span className="numeric text-micro text-muted">{data.timeframe}</span>
+          <span className="numeric text-micro text-faint">{formatDate(displayTime)}</span>
+          <span className="numeric text-micro text-muted">{formatTime(displayTime)} UTC</span>
+        </div>
+        <div className="mt-1 flex items-baseline gap-3">
+          <span className="numeric text-body font-medium text-ink">{formatPrice(close)}</span>
+          <span className={`numeric text-label ${change >= 0 ? 'text-bull' : 'text-bear'}`}>
+            {formatSignedPrice(change)} ({change >= 0 ? '+' : ''}
+            {changePercent.toFixed(2)}%)
+          </span>
+        </div>
+        <div className="numeric mt-1 flex items-baseline gap-3 text-micro text-muted">
+          <span>
+            O <span className="text-ink">{formatPrice(open)}</span>
+          </span>
+          <span>
+            H <span className="text-ink">{formatPrice(high)}</span>
+          </span>
+          <span>
+            L <span className="text-ink">{formatPrice(low)}</span>
+          </span>
+          <span>
+            C <span className={close >= open ? 'text-bull' : 'text-bear'}>{formatPrice(close)}</span>
+          </span>
+          <span>
+            V <span className="text-ink">{volume.toFixed(4)}</span>
+          </span>
+        </div>
+      </div>
+
+      <div
+        ref={macdOverlayRef}
+        className="pointer-events-none absolute left-3 z-10 select-none"
+        style={{ top: 0 }}
+      >
+        <div className="mt-2 flex items-baseline gap-3">
+          <span className="section-label">MACD 12 26 9</span>
+          <span
+            className={`numeric text-label ${
+              !Number.isFinite(macd) ? 'text-faint' : macdGreen ? 'text-bull' : 'text-bear'
+            }`}
+          >
+            {Number.isFinite(macd) ? formatMacd(macd) : '—'}
+          </span>
+          <span className="numeric text-micro text-muted">
+            SIG <span className="text-ink">{Number.isFinite(signal) ? formatMacd(signal) : '—'}</span>
+          </span>
+          <span className="numeric text-micro text-muted">
+            Δ{' '}
+            <span className="text-ink">
+              {Number.isFinite(macd) && Number.isFinite(signal)
+                ? formatMacd(macd - signal)
+                : '—'}
+            </span>
+          </span>
+        </div>
+      </div>
+
+      <div
+        ref={playheadRef}
+        className="pointer-events-none absolute inset-y-0 left-0 z-20 w-px opacity-0"
+        aria-hidden="true"
+      >
+        <div className="absolute inset-y-0 left-0 w-px" style={{ backgroundColor: GOLD }} />
+        <div
+          className="absolute left-0 top-0 h-1.5 w-1.5 -translate-x-1/2"
+          style={{ backgroundColor: GOLD }}
+        />
+      </div>
+    </div>
+  );
+}
