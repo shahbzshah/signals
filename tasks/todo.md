@@ -57,3 +57,11 @@
 - [ ] Pinger: Render free sleeps after 15 min idle — Megah to point his UptimeRobot at https://xau-signals-f8jp.onrender.com/api/health (or the site root) so the feed stays awake; without it the live feed pauses whenever the service sleeps.
 - [ ] Browser smoke on the live site after deploy (feed rows show RAW/QT+ST, trend readout moves with ticks).
 - [ ] Decide whether to add the Philakone+QT/ST stream as a 15m feed (in-sample result, 92 signals).
+
+## Binance first, Deriv fallback (2026-12-07, commit 8014900 — Ziggy, on Megah's order)
+- [x] Fixed TS6133 (unused `atr` in `src/engine/indicators.test.ts:183`); typecheck clean, 12 files / 71 tests pass, build clean.
+- [x] `server/liveFeed.mjs`: Binance PAXG/USDT stays preferred; Deriv frxXAUUSD driver restored as fallback. Binance gets a 45s trial (`BINANCE_TRIAL_MS`); whichever seeds first owns the feed and the other driver stops (a dead loser can no longer flip the shared `connected` flag). Status reports `source`/`sourceLabel` again (Binance/Deriv) + active-driver endpoint/attempts; `lastError` shows only the winning driver's error after a seed. `BINANCE_REST_BASE` env override added (testability; default api.binance.com).
+- [x] Verified locally with mock feeds (`~/workspace/mock-binance.mjs`, `~/workspace/mock-deriv.mjs`, `~/workspace/mock-ws.mjs` — minimal built-in WS server, `websockets` PyPI package is gone from this environment): Binance primary seeds 5,000 bars, source=binance, snapshot 200; dead Binance + mock Deriv seeds 500 bars from Deriv after the 8s trial, source=deriv, connected=true, Binance retry loop stopped at 4 attempts.
+- [x] Deployed to Render 2026-12-07 ~22:12 EAT (deploy live on 8014900): `/api/live/status` = connected, source=binance, 5,005 candles, snapshot 200. Binance works from Frankfurt — no fallback needed so far. PAXG trade ticks are sparse on quiet nights (~38s between trades observed); forming candle still updates within the minute.
+- [ ] Browser smoke on the live site after deploy (badge should read BINANCE LIVE; in progress).
+- [ ] Pinger: still owed — Megah to point UptimeRobot at the health endpoint so the free service does not sleep.

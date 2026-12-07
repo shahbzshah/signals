@@ -79,13 +79,14 @@ function TopBarImpl({
   const parsed = parseDraft(draft);
   // Liveness is the connection itself: the server already drops `connected`
   // after 3 consecutive failed polls/heartbeats. The last-tick age is not a
-  // liveness signal — the GoldAPI source only moves its price every ~30–60 s,
-  // so a tick age above 15 s is normal there, not a pause.
+  // liveness signal — the Binance ticker heartbeat is ~1 s, but a quiet
+  // market can still leave the last trade seconds old, so a tick age above
+  // 15 s is normal there, not a pause.
   const liveNow =
     liveStatus !== null && liveStatus.connected && liveStatus.streamOpen;
   const feedKnown = liveStatus !== null && liveStatus.connected;
   const liveLabel = liveNow ? 'LIVE' : feedKnown ? 'PAUSED' : 'CONNECTING';
-  const sourceLabel = liveStatus?.sourceLabel ?? 'Deriv';
+  const sourceLabel = liveStatus?.sourceLabel ?? null;
   const defaultsActive =
     parsed.options !== null &&
     parsed.options.fastLength === DEFAULT_ENGINE_OPTIONS.fastLength &&
@@ -143,7 +144,7 @@ function TopBarImpl({
           className={`size-1.5 rounded-full ${liveNow ? 'bg-bull' : feedKnown ? 'bg-gold' : 'bg-bear'}`}
           aria-hidden="true"
         />
-        <span className="section-label">{sourceLabel} live</span>
+        <span className="section-label">{sourceLabel ? `${sourceLabel} live` : 'Live feed'}</span>
         <span className={`numeric text-micro ${liveNow ? 'text-bull' : feedKnown ? 'text-gold' : 'text-bear'}`}>
           {liveLabel}
         </span>

@@ -251,7 +251,7 @@ export default function App() {
     };
   }, []);
 
-  // Initial live load: the server answers 503 until the Deriv feed has
+  // Initial live load: the server answers 503 until the live feed has
   // seeded its history, so retry briefly instead of failing the page.
   useEffect(() => {
     const client = clientRef.current;
@@ -550,7 +550,7 @@ export default function App() {
       }}
     />
   ) : (
-    <LoadingPane label="Connecting to the live Deriv feed…" />
+    <LoadingPane label="Connecting to the live feed…" />
   );
 
   return (

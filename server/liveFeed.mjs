@@ -28,14 +28,19 @@ const MAX_CANDLES = 6000;
 const DERIV_APP_ID = process.env.DERIV_APP_ID ?? '1089';
 const BINANCE_TRIAL_MS = Number(process.env.BINANCE_TRIAL_MS ?? 45000);
 
-// Binance Spot WebSocket streams (lowercase symbols)
+// Binance Spot WebSocket streams (lowercase symbols). The combined stream
+// is first: PAXG trades are thin (gaps of 60 s+ on quiet nights, which made
+// the chart look frozen), while the 24hr ticker pushes the last price about
+// once a second — that 1 s heartbeat is what keeps the forming candle
+// visibly moving. Ticker ticks carry no volume (see handleTickerMessage).
 const BINANCE_ENDPOINTS = process.env.BINANCE_WS_URLS
   ? process.env.BINANCE_WS_URLS.split(',')
       .map((entry) => entry.trim())
       .filter(Boolean)
   : [
-      'wss://stream.binance.com:9443/ws/paxgusdt@trade',
+      'wss://stream.binance.com:9443/stream?streams=paxgusdt@trade/paxgusdt@ticker',
       'wss://stream.binance.com:9443/ws/paxgusdt@ticker',
+      'wss://stream.binance.com:9443/ws/paxgusdt@trade',
     ];
 
 // Same failover list the Crash 1000 bot used: Deriv's public gateways.
@@ -71,14 +76,16 @@ export function bucketStart(epochSeconds, granularity = GRANULARITY_SECONDS) {
 /**
  * Fold one tick into the candle array. Returns the closed candle (when the
  * tick rolled into a new minute) and the forming candle, or nulls when the
- * tick was stale. Volume is the tick count in the minute.
+ * tick was stale. Volume is the tick count in the minute; pass volumeDelta 0
+ * for a price-only heartbeat (the Binance ticker) so it moves the candle
+ * without inflating volume.
  */
-export function applyTick(candles, epochSeconds, quote, granularity = GRANULARITY_SECONDS) {
+export function applyTick(candles, epochSeconds, quote, granularity = GRANULARITY_SECONDS, volumeDelta = 1) {
   const bucket = bucketStart(epochSeconds, granularity);
   const last = candles[candles.length - 1];
 
   if (!last) {
-    const bar = { time: bucket, open: quote, high: quote, low: quote, close: quote, volume: 1 };
+    const bar = { time: bucket, open: quote, high: quote, low: quote, close: quote, volume: volumeDelta };
     candles.push(bar);
     return { closed: null, forming: bar };
   }
@@ -87,13 +94,13 @@ export function applyTick(candles, epochSeconds, quote, granularity = GRANULARIT
     if (quote > last.high) last.high = quote;
     if (quote < last.low) last.low = quote;
     last.close = quote;
-    last.volume += 1;
+    last.volume += volumeDelta;
     return { closed: null, forming: last };
   }
 
   if (bucket < last.time) return { closed: null, forming: null };
 
-  const bar = { time: bucket, open: quote, high: quote, low: quote, close: quote, volume: 1 };
+  const bar = { time: bucket, open: quote, high: quote, low: quote, close: quote, volume: volumeDelta };
   candles.push(bar);
   if (candles.length > MAX_CANDLES) candles.splice(0, candles.length - MAX_CANDLES);
   return { closed: last, forming: bar };
@@ -280,11 +287,11 @@ export function createLiveFeed() {
     return true;
   }
 
-  function onTick(epochSeconds, quote) {
+  function onTick(epochSeconds, quote, volumeDelta = 1) {
     if (!seeded) return;
     lastTick = epochSeconds;
     lastTickAtMs = Date.now();
-    const { closed, forming } = applyTick(candles, epochSeconds, quote);
+    const { closed, forming } = applyTick(candles, epochSeconds, quote, GRANULARITY_SECONDS, volumeDelta);
     if (closed) broadcast('candle', closed);
     if (forming) broadcast('tick', { ...forming });
   }
@@ -344,10 +351,12 @@ export function createLiveFeed() {
     function handleTickerMessage(data) {
       // Binance ticker stream format (24hr ticker):
       // { "e": "24hrTicker", "E": 123456789, "s": "PAXGUSDT", "c": "0.0025", ... }
+      // The ticker is a ~1 s price heartbeat, not a trade: it moves the
+      // forming candle's close/high/low but adds no volume.
       const quote = Number(data.c); // last price
       const epochMs = Number(data.E); // event time in milliseconds
       if (!Number.isFinite(quote) || !Number.isFinite(epochMs)) return;
-      onTick(epochMs / 1000, quote);
+      onTick(epochMs / 1000, quote, 0);
     }
 
     function handleMessage(raw) {
