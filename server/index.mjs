@@ -181,6 +181,11 @@ if (isProd) {
       next();
       return;
     }
+    // The document must never be cached: it names the current hashed JS
+    // bundle, and a stale copy (notably in the Android WebView, which kept
+    // serving the pre-divider build) leaves the app frozen on an old release.
+    // Revalidation is cheap — sendFile still answers 304 when unchanged.
+    response.setHeader('Cache-Control', 'no-cache');
     response.sendFile(path.join(dist, 'index.html'));
   });
 } else {

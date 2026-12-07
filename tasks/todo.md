@@ -20,4 +20,4 @@
 
 ## Android APK (2026-12-07)
 - [x] WebView wrapper APK v1.0.0 (package com.shahbzshah.signals, label "XAU Signals", opens https://xau-signals-f8jp.onrender.com/): ~/workspace/your_files/signals-app.apk, project ~/workspace/signals-apk/, signed + verified (apksigner, 1 signer, cert to 2054). Signing key ~/workspace/signals-apk/keystore.jks (alias signals) — back it up, losing it blocks updates over this build.
-- [x] Draggable chart/panel divider (2026-12-07): drag the strip between the chart and the signal feed to resize (220-720px, chart keeps 200px); persists in localStorage; double-tap resets to 348px; arrow keys adjust
+- [x] Draggable chart/panel divider (2026-12-07): drag the strip between the chart and the signal feed to resize (220-720px, chart keeps 200px); persists in localStorage; double-tap resets to 348px; arrow keys adjust. **Verified live 2026-12-07:** drag left 348→618px and right to 220px min both redraw the chart; width persists across reload. Cosmetic: at 220px min the feed headers crowd and SL/TP values wrap/clip.
