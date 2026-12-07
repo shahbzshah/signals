@@ -626,7 +626,9 @@ export default function App() {
           {snapshot ? (
             <SignalFeed
               signals={snapshot.signals}
+              stats={snapshot.stats}
               timeframe={snapshot.timeframe}
+              plan={snapshot.plan}
               asOfBar={activeBar}
               onSelectSignal={handleSelectSignal}
             />
@@ -658,6 +660,7 @@ export default function App() {
           {snapshot && (
             <ZonePanel
               zone={snapshot.zone}
+              filters={snapshot.filters}
               barIndex={activeBar}
               barTime={activeTime}
               zeroConfirmBars={snapshot.options.zeroBreakConfirmBars}

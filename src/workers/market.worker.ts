@@ -5,9 +5,10 @@ import {
   type CandleSeries,
   type EngineOptions,
 } from '../engine/types';
-import { analyzeSeries } from '../engine/provisional';
+import { analyzeStrategy, STRATEGY_BY_TIMEFRAME } from '../engine/confluence';
 import { applyLiveBar, candlesToSeries } from '../engine/liveSeries';
 import { resampleSeries } from '../engine/resample';
+import { computeTradeStats } from '../engine/tradeStats';
 import type {
   AnalysisPhase,
   AnalysisSnapshot,
@@ -102,6 +103,7 @@ function buildSignalTable(analysis: AnalysisResult): SignalTable {
     risk: new Float64Array(count),
     resolveBar: new Int32Array(count).fill(-1),
     outcome: new Int8Array(count),
+    confluence: new Uint8Array(count),
   };
 
   for (let index = 0; index < count; index += 1) {
@@ -124,6 +126,7 @@ function buildSignalTable(analysis: AnalysisResult): SignalTable {
     table.resolveBar[index] = trade.resolveBar;
     table.outcome[index] =
       trade.outcome === 'WIN' ? 1 : trade.outcome === 'LOSS' ? -1 : 0;
+    table.confluence[index] = signal.confluence ?? 0;
   }
 
   return table;
@@ -136,12 +139,15 @@ function buildSnapshot(
   compute: { fetch: number; resample: number },
 ): AnalysisSnapshot {
   const startedAt = performance.now();
+  const plan = analysis.plan ?? STRATEGY_BY_TIMEFRAME[timeframe];
   const signals = buildSignalTable(analysis);
+  const stats = computeTradeStats(analysis.trades, plan.targetR);
 
   const snapshot: AnalysisSnapshot = {
     source: 'live',
     timeframe,
     options: analysis.options,
+    plan,
     bars: analysis.bars,
     sourceBars: liveCandles?.length ?? series.length,
     time: series.time.slice(),
@@ -159,7 +165,12 @@ function buildSnapshot(
       extremeValue: analysis.zone.extremeValue.slice(),
       extremeTime: analysis.zone.extremeTime.slice(),
     },
+    filters: {
+      qTrend: (analysis.filters?.qTrend ?? new Int8Array(analysis.bars)).slice(),
+      supertrend: (analysis.filters?.supertrend ?? new Int8Array(analysis.bars)).slice(),
+    },
     signals,
+    stats,
     timing: {
       fetch: compute.fetch,
       resample: compute.resample,
@@ -190,6 +201,8 @@ function transferables(snapshot: AnalysisSnapshot): Transferable[] {
     snapshot.zone.pendingBars.buffer,
     snapshot.zone.extremeValue.buffer,
     snapshot.zone.extremeTime.buffer,
+    snapshot.filters.qTrend.buffer,
+    snapshot.filters.supertrend.buffer,
     snapshot.signals.time.buffer,
     snapshot.signals.barIndex.buffer,
     snapshot.signals.price.buffer,
@@ -204,6 +217,7 @@ function transferables(snapshot: AnalysisSnapshot): Transferable[] {
     snapshot.signals.risk.buffer,
     snapshot.signals.resolveBar.buffer,
     snapshot.signals.outcome.buffer,
+    snapshot.signals.confluence.buffer,
   ];
   return list;
 }
@@ -230,7 +244,7 @@ function analyzeCurrent(
   const resampleMs = performance.now() - resampleStartedAt;
 
   progress(requestId, 'analyze');
-  const analysis = analyzeSeries(series, view.timeframe, view.options);
+  const analysis = analyzeStrategy(series, view.timeframe, view.options);
 
   progress(requestId, 'snapshot');
   return buildSnapshot(view.timeframe, series, analysis, {

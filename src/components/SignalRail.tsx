@@ -1,11 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SignalTable } from '../data/protocol';
-import type { Timeframe, ZoneSeries } from '../engine/types';
+import type { StrategyPlan, Timeframe, TrendFilterSeries, ZoneSeries } from '../engine/types';
+import { MIN_RESOLVED_SAMPLE } from '../engine/tradeStats';
+import type { TradeStats } from '../engine/tradeStats';
 import {
   formatInteger,
   formatMacd,
+  formatPercent,
   formatPrice,
   formatShortDate,
+  formatSignedR,
   formatStamp,
   formatTime,
   zoneName,
@@ -18,7 +22,10 @@ const OVERSCAN = 6;
 
 interface SignalFeedProps {
   signals: SignalTable;
+  /** Worker-computed outcome stats for the active view. */
+  stats: TradeStats;
   timeframe: Timeframe;
+  plan: StrategyPlan;
   /** The live edge: trades resolve as soon as price touches TP/SL. */
   asOfBar: number;
   onSelectSignal: (barIndex: number) => void;
@@ -32,11 +39,12 @@ function tradeStatus(
   signals: SignalTable,
   signalIndex: number,
   asOfBar: number,
+  targetR: number,
 ): { label: string; tone: 'bull' | 'bear' | 'faint' } {
   const resolveBar = signals.resolveBar[signalIndex] ?? -1;
   if (resolveBar === -1 || resolveBar > asOfBar) return { label: 'OPEN', tone: 'faint' };
   return (signals.outcome[signalIndex] ?? 0) === 1
-    ? { label: 'WIN +2.0R', tone: 'bull' }
+    ? { label: `WIN +${targetR.toFixed(1)}R`, tone: 'bull' }
     : { label: 'LOSS −1.0R', tone: 'bear' };
 }
 
@@ -46,22 +54,49 @@ const STATUS_TONE: Record<'bull' | 'bear' | 'faint', string> = {
   faint: 'text-faint',
 };
 
-function SignalFeedImpl({ signals, timeframe, asOfBar, onSelectSignal }: SignalFeedProps) {
+const SOURCE_LABEL: Record<StrategyPlan['source'], { short: string; title: string }> = {
+  PP1: {
+    short: 'PP1 · QT+ST',
+    title:
+      'MACD Provisional Point 1, kept only when Q-Trend and Supertrend agree at the signal bar. Early warm-up bars pass unfiltered.',
+  },
+  PHILAKONE: {
+    short: '55 EMA · QT+ST',
+    title:
+      'Philakone 21/55 EMA cross, kept only when price is within $20 of the 55 EMA, the 8/13 pair is at least $0.75 apart, and Q-Trend + Supertrend agree at the signal bar.',
+  },
+  RSI2: {
+    short: 'RSI2 · QT+ST',
+    title:
+      'RSI(2) below 5 (buy) or above 95 (sell), kept only when Q-Trend and Supertrend agree at the signal bar.',
+  },
+};
+
+/** One-line sample size note under the stats; flags thin samples explicitly. */
+function sampleNote(stats: TradeStats): string {
+  const base = `Sample of ${formatInteger(stats.resolved)} resolved trade${
+    stats.resolved === 1 ? '' : 's'
+  }`;
+  return stats.sufficientSample ? base : `${base} — below the ${MIN_RESOLVED_SAMPLE}-trade minimum; treat as indicative`;
+}
+
+function SignalFeedImpl({
+  signals,
+  stats,
+  timeframe,
+  plan,
+  asOfBar,
+  onSelectSignal,
+}: SignalFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(360);
   const count = signals.count;
 
-  // Win/loss tally over all trades, resolved only up to the live edge.
-  let wins = 0;
-  let losses = 0;
-  for (let index = 0; index < count; index += 1) {
-    const resolveBar = signals.resolveBar[index] ?? -1;
-    if (resolveBar === -1 || resolveBar > asOfBar) continue;
-    if ((signals.outcome[index] ?? 0) === 1) wins += 1;
-    else if ((signals.outcome[index] ?? 0) === -1) losses += 1;
-  }
-  const openCount = count - wins - losses;
+  // The worker tallies outcomes once per analysis; the main thread just shows it.
+  const { wins, losses, open: openCount } = stats;
+  const dim = !stats.sufficientSample ? 'opacity-50' : '';
+  const breakeven = (100 / (1 + plan.targetR)).toFixed(0);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -94,17 +129,51 @@ function SignalFeedImpl({ signals, timeframe, asOfBar, onSelectSignal }: SignalF
       <div className="flex items-baseline justify-between px-3 pt-3">
         <div className="flex items-baseline gap-2">
           <span className="section-label">Signal feed</span>
-          <span className="numeric text-micro text-faint">PP1</span>
+          <span
+            className="numeric text-micro text-faint"
+            title={SOURCE_LABEL[plan.source].title}
+          >
+            {SOURCE_LABEL[plan.source].short}
+          </span>
         </div>
         <span className="numeric text-micro text-muted">{formatInteger(signals.count)}</span>
       </div>
 
       {count > 0 && (
-        <div className="flex items-baseline gap-2 px-3 pt-1">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 pt-1">
           <span className="numeric text-micro text-bull">W {formatInteger(wins)}</span>
           <span className="numeric text-micro text-bear">L {formatInteger(losses)}</span>
           <span className="numeric text-micro text-faint">Open {formatInteger(openCount)}</span>
-          <span className="ml-auto text-micro text-faint">2R / −1R</span>
+          <span className="ml-auto flex items-baseline gap-2 text-micro" title={sampleNote(stats)}>
+            <span
+              className={`numeric ${dim}`}
+              title={`Win rate = wins over resolved trades (${wins}/${stats.resolved}). With a ${plan.targetR}R / −1R payoff the breakeven is ${breakeven}%.`}
+            >
+              Win {stats.resolved > 0 ? formatPercent(stats.winRate) : '—'}
+            </span>
+            <span
+              className={`numeric ${dim}`}
+              title={`Average R per resolved trade: (${plan.targetR}·${wins} − ${losses}) / ${stats.resolved}. ${plan.targetR}R win, −1R loss.`}
+            >
+              Exp {stats.resolved > 0 ? formatSignedR(stats.expectancyR) : '—'}
+            </span>
+            <span
+              className={`numeric ${dim}`}
+              title={
+                stats.hasUnboundedProfitFactor
+                  ? 'Profit factor = gross win / gross loss. No losses yet, so it is unbounded.'
+                  : `Profit factor = gross win / gross loss: (${plan.targetR}·${wins}) / ${losses}. Above 1 is profitable at the ${plan.targetR}R / −1R payoff.`
+              }
+            >
+              PF {
+                stats.resolved === 0
+                  ? '—'
+                  : stats.hasUnboundedProfitFactor
+                    ? '∞'
+                    : stats.profitFactor.toFixed(1)
+              }
+            </span>
+          </span>
         </div>
       )}
 
@@ -136,7 +205,8 @@ function SignalFeedImpl({ signals, timeframe, asOfBar, onSelectSignal }: SignalF
               const price = signals.price[signalIndex] ?? 0;
               const stopLoss = signals.stopLoss[signalIndex] ?? 0;
               const takeProfit = signals.takeProfit[signalIndex] ?? 0;
-              const status = tradeStatus(signals, signalIndex, asOfBar);
+              const status = tradeStatus(signals, signalIndex, asOfBar, plan.targetR);
+              const confluent = (signals.confluence[signalIndex] ?? 0) === 1;
               return (
                 <button
                   key={`${signals.barIndex[signalIndex] ?? 0}-${signalIndex}`}
@@ -146,7 +216,7 @@ function SignalFeedImpl({ signals, timeframe, asOfBar, onSelectSignal }: SignalF
                   onClick={() => onSelectSignal(signals.barIndex[signalIndex] ?? 0)}
                   title={`${formatStamp(time, true)} · ${buy ? 'BUY' : 'SELL'} · ${formatPrice(price)} · MACD ${formatMacd(macd)} · extreme ${formatStamp(
                     signals.extremeTime[signalIndex] ?? time,
-                  )} · ${zoneName(zone)} · SL ${formatPrice(stopLoss)} · TP ${formatPrice(takeProfit)} · ${status.label}`}
+                  )} · ${zoneName(zone)} · SL ${formatPrice(stopLoss)} · TP ${formatPrice(takeProfit)} · ${status.label} · ${confluent ? 'Q-Trend + Supertrend aligned' : 'warm-up (filters not ready)'}`}
                 >
                   <span className="grid h-8 grid-cols-[78px_38px_minmax(0,1fr)_minmax(0,1fr)_30px] items-center gap-x-2">
                     <span className="numeric text-micro text-muted">
@@ -169,6 +239,11 @@ function SignalFeedImpl({ signals, timeframe, asOfBar, onSelectSignal }: SignalF
                     <span className={`numeric font-medium ${STATUS_TONE[status.tone]}`}>
                       {status.label}
                     </span>
+                    <span
+                      className={`numeric font-medium ${confluent ? 'text-gold' : 'text-faint'}`}
+                    >
+                      {confluent ? 'QT+ST' : 'RAW'}
+                    </span>
                   </span>
                 </button>
               );
@@ -179,7 +254,7 @@ function SignalFeedImpl({ signals, timeframe, asOfBar, onSelectSignal }: SignalF
 
       <div className="border-t border-hairline px-3 py-1.5">
         <span className="text-micro text-faint">
-          Entry = signal close · SL 1× ATR(14) · TP 2R · first touch wins
+          Entry = signal close · SL {plan.stopAtr}× ATR(14) · TP {plan.targetR}R · first touch wins
         </span>
       </div>
     </section>
@@ -267,18 +342,27 @@ export const AlertPanel = memo(AlertPanelImpl);
 
 interface ZonePanelProps {
   zone: ZoneSeries;
+  filters: TrendFilterSeries;
   barIndex: number;
   barTime: number;
   zeroConfirmBars: number;
 }
 
-export function ZonePanel({ zone, barIndex, barTime, zeroConfirmBars }: ZonePanelProps) {
+export function ZonePanel({
+  zone,
+  filters,
+  barIndex,
+  barTime,
+  zeroConfirmBars,
+}: ZonePanelProps) {
   const confirmed = zone.confirmedSide[barIndex] ?? 0;
   const pendingSide = zone.pendingSide[barIndex] ?? 0;
   const pendingBars = zone.pendingBars[barIndex] ?? 0;
   const extremeValue = zone.extremeValue[barIndex] ?? Number.NaN;
   const extremeTime = zone.extremeTime[barIndex] ?? Number.NaN;
   const hasExtreme = Number.isFinite(extremeValue) && Number.isFinite(extremeTime);
+  const qTrend = filters.qTrend[barIndex] ?? 0;
+  const supertrend = filters.supertrend[barIndex] ?? 0;
 
   return (
     <section className="border-t border-hairline px-3 py-3" aria-label="Zone state">
@@ -291,6 +375,20 @@ export function ZonePanel({ zone, barIndex, barTime, zeroConfirmBars }: ZonePane
         <div className="flex items-center justify-between gap-2">
           <dt className="text-label text-muted">Confirmed zero side</dt>
           <dd className="numeric text-label text-ink">{zoneName(confirmed)}</dd>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-label text-muted">Q-Trend</dt>
+          <dd className={`numeric text-label ${qTrend === 1 ? 'text-bull' : qTrend === -1 ? 'text-bear' : 'text-faint'}`}>
+            {qTrend === 1 ? 'BULL' : qTrend === -1 ? 'BEAR' : '—'}
+          </dd>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-label text-muted">Supertrend</dt>
+          <dd className={`numeric text-label ${supertrend === -1 ? 'text-bull' : supertrend === 1 ? 'text-bear' : 'text-faint'}`}>
+            {supertrend === -1 ? 'UP' : supertrend === 1 ? 'DOWN' : '—'}
+          </dd>
         </div>
 
         <div className="flex items-center justify-between gap-2">

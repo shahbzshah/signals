@@ -20,6 +20,7 @@ function makeTable(rows: { bar: number; resolve: number; outcome: number }[]): S
     risk: new Float64Array(count),
     resolveBar: new Int32Array(count),
     outcome: new Int8Array(count),
+    confluence: new Uint8Array(count),
   };
   rows.forEach((row, index) => {
     table.time[index] = 1_700_000_000 + row.bar * 300;

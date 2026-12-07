@@ -1,4 +1,12 @@
-import type { Candle, EngineOptions, Timeframe, ZoneSeries } from '../engine/types';
+import type {
+  Candle,
+  EngineOptions,
+  StrategyPlan,
+  Timeframe,
+  TrendFilterSeries,
+  ZoneSeries,
+} from '../engine/types';
+import type { TradeStats } from '../engine/tradeStats';
 
 export interface LiveStatus {
   connected: boolean;
@@ -44,6 +52,8 @@ export interface SignalTable {
   resolveBar: Int32Array;
   /** 1 = WIN, -1 = LOSS, 0 = OPEN (or not yet resolved at the live edge). */
   outcome: Int8Array;
+  /** 1 = Q-Trend and Supertrend agreed at the signal bar, 0 = warm-up pass. */
+  confluence: Uint8Array;
 }
 
 export interface AnalysisTiming {
@@ -59,6 +69,8 @@ export interface AnalysisSnapshot {
   source: string;
   timeframe: Timeframe;
   options: EngineOptions;
+  /** Entry stream and payoff the active timeframe runs. */
+  plan: StrategyPlan;
   bars: number;
   sourceBars: number;
   time: Float64Array;
@@ -70,7 +82,11 @@ export interface AnalysisSnapshot {
   macd: Float64Array;
   signal: Float64Array;
   zone: ZoneSeries;
+  /** Q-Trend / Supertrend state per bar, for the rail's filter readout. */
+  filters: TrendFilterSeries;
   signals: SignalTable;
+  /** Per-trade outcome stats, computed once per analysis in the worker. */
+  stats: TradeStats;
   timing: AnalysisTiming;
 }
 

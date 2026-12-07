@@ -64,6 +64,11 @@ export interface ProvisionalSignal {
   /** Time and MACD value of the tracked zone extreme, for the chart dot. */
   extremeTime: number;
   extremeMacd: number;
+  /**
+   * 1 when both slower trend filters agreed at this bar, 0 when the signal
+   * survived only because a filter had no opinion yet (live warm-up).
+   */
+  confluence?: 0 | 1;
 }
 
 export type TradeOutcome = 'WIN' | 'LOSS' | 'OPEN';
@@ -106,6 +111,18 @@ export interface ZoneSeries {
   extremeTime: Float64Array;
 }
 
+/** Which entry stream a timeframe runs. */
+export type SignalSource = 'PP1' | 'PHILAKONE' | 'RSI2';
+
+/** Entry stream plus the payoff its trade plans use. */
+export interface StrategyPlan {
+  source: SignalSource;
+  /** Stop distance in ATR(14) multiples (1R). */
+  stopAtr: number;
+  /** Target distance in R multiples. */
+  targetR: number;
+}
+
 export interface AnalysisResult {
   timeframe: Timeframe;
   options: EngineOptions;
@@ -113,14 +130,23 @@ export interface AnalysisResult {
   macd: Float64Array;
   signal: Float64Array;
   signals: ProvisionalSignal[];
+  /** Set by the strategy path; raw analyzeSeries leaves it undefined. */
+  plan?: StrategyPlan;
   /** One trade plan per signal, in the same order as `signals`. */
   trades: TradePlan[];
   zone: ZoneSeries;
+  /** Q-Trend state (1/-1/0) and Supertrend direction (-1 up / 1 down) per bar. */
+  filters?: TrendFilterSeries;
   timingMs: {
     macd: number;
     state: number;
     total: number;
   };
+}
+
+export interface TrendFilterSeries {
+  qTrend: Int8Array;
+  supertrend: Int8Array;
 }
 
 export interface MacdSeries {

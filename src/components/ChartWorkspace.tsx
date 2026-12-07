@@ -880,49 +880,70 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
   }, [focusToken, focusBar, centerOnBar, fitPriceToTrade]);
 
   // Draw the focused signal's trade plan on the price chart: entry, target
-  // and stop as dashed horizontal lines with labelled prices. The lines live
-  // on the candle series, so they survive window rebuilds until another
-  // signal is picked (or the analysis changes and the bar no longer exists).
-  // The plan prices are fixed at signal time, so live ticks do not redraw.
-  useEffect(() => {
+  // and stop as dashed horizontal lines. The lines live on the candle
+  // series, so they survive window rebuilds until another signal is picked
+  // (or the analysis changes and the bar no longer exists).
+  // The plan is re-derived from the live snapshot on every tick: ATR(14)
+  // moves with the forming bar, so SL/TP drift until the bar closes — the
+  // lines follow. (The WIN/LOSS/OPEN status in the top-left header is the
+  // one live status readout; the line titles stay neutral labels.)
+  const updateTradeLines = useCallback(() => {
     const bundle = bundleRef.current;
     const current = dataRef.current;
     if (!bundle || !current) return;
-    for (const line of tradeLinesRef.current) bundle.candles.removePriceLine(line);
-    tradeLinesRef.current = [];
-    if (focusBar === null) return;
 
-    const signals = current.signals;
-    const index = lowerBoundSignalBar(signals, focusBar);
-    if (index >= signals.count || (signals.barIndex[index] ?? -1) !== focusBar) return;
-    const price = signals.price[index] ?? 0;
-    const stopLoss = signals.stopLoss[index] ?? 0;
-    const takeProfit = signals.takeProfit[index] ?? 0;
-    if (!Number.isFinite(price) || !Number.isFinite(stopLoss) || !Number.isFinite(takeProfit)) {
+    let entry = Number.NaN;
+    let stopLoss = Number.NaN;
+    let takeProfit = Number.NaN;
+    if (focusBar !== null) {
+      const signals = current.signals;
+      const index = lowerBoundSignalBar(signals, focusBar);
+      if (index < signals.count && (signals.barIndex[index] ?? -1) === focusBar) {
+        entry = signals.price[index] ?? Number.NaN;
+        stopLoss = signals.stopLoss[index] ?? Number.NaN;
+        takeProfit = signals.takeProfit[index] ?? Number.NaN;
+      }
+    }
+    if (!Number.isFinite(entry) || !Number.isFinite(stopLoss) || !Number.isFinite(takeProfit)) {
+      for (const line of tradeLinesRef.current) bundle.candles.removePriceLine(line);
+      tradeLinesRef.current = [];
       return;
     }
-    const dashed = { lineWidth: 1 as const, lineStyle: LineStyle.Dashed, axisLabelVisible: true };
-    tradeLinesRef.current = [
-      bundle.candles.createPriceLine({
-        price,
-        color: GOLD,
-        title: `Entry ${formatPrice(price)}`,
-        ...dashed,
-      }),
-      bundle.candles.createPriceLine({
-        price: takeProfit,
-        color: BULL,
-        title: `TP ${formatPrice(takeProfit)}`,
-        ...dashed,
-      }),
-      bundle.candles.createPriceLine({
-        price: stopLoss,
-        color: BEAR,
-        title: `SL ${formatPrice(stopLoss)}`,
-        ...dashed,
-      }),
-    ];
-  }, [snapshotKey, focusBar]);
+
+    if (tradeLinesRef.current.length === 0) {
+      const dashed = { lineWidth: 1 as const, lineStyle: LineStyle.Dashed, axisLabelVisible: true };
+      tradeLinesRef.current = [
+        bundle.candles.createPriceLine({
+          price: entry,
+          color: GOLD,
+          title: `Entry ${formatPrice(entry)}`,
+          ...dashed,
+        }),
+        bundle.candles.createPriceLine({
+          price: takeProfit,
+          color: BULL,
+          title: `TP ${formatPrice(takeProfit)}`,
+          ...dashed,
+        }),
+        bundle.candles.createPriceLine({
+          price: stopLoss,
+          color: BEAR,
+          title: `SL ${formatPrice(stopLoss)}`,
+          ...dashed,
+        }),
+      ];
+      return;
+    }
+
+    const lines = tradeLinesRef.current;
+    lines[0]?.applyOptions({ price: entry, title: `Entry ${formatPrice(entry)}` });
+    lines[1]?.applyOptions({ price: takeProfit, title: `TP ${formatPrice(takeProfit)}` });
+    lines[2]?.applyOptions({ price: stopLoss, title: `SL ${formatPrice(stopLoss)}` });
+  }, [focusBar]);
+
+  useEffect(() => {
+    updateTradeLines();
+  }, [updateTradeLines, liveSeq, snapshotKey]);
 
   const open = data.open[displayBar] ?? 0;
   const high = data.high[displayBar] ?? 0;

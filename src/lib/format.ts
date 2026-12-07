@@ -91,6 +91,18 @@ export function formatInteger(value: number): string {
   return value.toLocaleString('en-US');
 }
 
+/** 0.625 → "62%" (win-rate ratios are 0..1). */
+export function formatPercent(ratio: number): string {
+  return `${Math.round(ratio * 100)}%`;
+}
+
+/** Signed R multiple, one decimal: +0.4 / −1.0 / 0.0. */
+export function formatSignedR(value: number): string {
+  const text = value.toFixed(1);
+  if (text === '0.0' || text === '-0.0') return '0.0';
+  return value > 0 ? `+${text}` : text.replace('-', '−');
+}
+
 export function formatSignedPrice(value: number): string {
   return `${value > 0 ? '+' : ''}${value.toFixed(2)}`;
 }
