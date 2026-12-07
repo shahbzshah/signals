@@ -180,7 +180,7 @@ describe('analyzeStrategy', () => {
       // Verify the stop is at 1.5 ATR
       const signal = analysis.signals.find(s => s.barIndex === trade.resolveBar);
       if (signal) {
-        const atr = analysis.filters?.qTrend // just for type
+        expect(trade.stopLoss).toBeLessThan(trade.entry);
       }
     }
   });

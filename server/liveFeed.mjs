@@ -1,8 +1,19 @@
 /**
- * Live PAXG/USDT feed from Binance's free public WebSocket API (no key, no
- * account). The server keeps one connection, backfills recent 1m candles
- * via REST, aggregates ticks into the forming candle, and fans updates out
- * to browsers over server-sent events.
+ * Live gold feed. Two sources, first to seed wins:
+ *
+ * 1. Binance PAXG/USDT (preferred): free public WebSocket API, no key, no
+ *    account. The server keeps one connection, backfills recent 1m candles
+ *    via REST, and aggregates ticks into the forming candle. PAXG is a
+ *    gold-backed token, so it tracks spot gold.
+ * 2. Deriv frxXAUUSD (fallback): free public WebSocket API, symbol
+ *    `frxXAUUSD`, app_id 1089, with failover across Deriv's public
+ *    gateways. This is the fallback because Deriv's gateways have rejected
+ *    datacenter egress before (Render, this sandbox).
+ *
+ * Binance gets a short trial first. If it has not seeded by then, the
+ * Deriv driver starts; whichever seeds first owns the feed and the other
+ * stops. Nothing here is simulated: every candle comes from a real
+ * market feed.
  *
  * The module has no side effects on import: call startLiveFeed() once from
  * the server entry point. The pure helpers (bucketStart, applyTick,
@@ -10,12 +21,15 @@
  */
 
 const SYMBOL = 'PAXGUSDT';
+const DERIV_SYMBOL = 'frxXAUUSD';
 const GRANULARITY_SECONDS = 60;
 const HISTORY_COUNT = 5000;
 const MAX_CANDLES = 6000;
+const DERIV_APP_ID = process.env.DERIV_APP_ID ?? '1089';
+const BINANCE_TRIAL_MS = Number(process.env.BINANCE_TRIAL_MS ?? 45000);
 
 // Binance Spot WebSocket streams (lowercase symbols)
-const ENDPOINTS = process.env.BINANCE_WS_URLS
+const BINANCE_ENDPOINTS = process.env.BINANCE_WS_URLS
   ? process.env.BINANCE_WS_URLS.split(',')
       .map((entry) => entry.trim())
       .filter(Boolean)
@@ -24,13 +38,30 @@ const ENDPOINTS = process.env.BINANCE_WS_URLS
       'wss://stream.binance.com:9443/ws/paxgusdt@ticker',
     ];
 
+// Same failover list the Crash 1000 bot used: Deriv's public gateways.
+// The first entry is Deriv's public market-data gateway (no auth, and
+// the most reliable of the lot per the crash bot's notes).
+// DERIV_WS_URLS (comma-separated) overrides it — for local testing only.
+const DERIV_ENDPOINTS = process.env.DERIV_WS_URLS
+  ? process.env.DERIV_WS_URLS.split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+  : [
+      'wss://api.derivws.com/trading/v1/options/ws/public',
+      'wss://ws.derivws.com/websockets/v3',
+      'wss://ws.binaryws.com/websockets/v3',
+      'wss://green.derivws.com/websockets/v3',
+      'wss://blue.derivws.com/websockets/v3',
+      'wss://red.derivws.com/websockets/v3',
+    ];
+
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 const PING_INTERVAL_MS = 30000;
 const STATUS_INTERVAL_MS = 10000;
 const CONNECT_TIMEOUT_MS = 10000;
 const HISTORY_TIMEOUT_MS = 20000;
-const REST_BASE = 'https://api.binance.com';
+const REST_BASE = process.env.BINANCE_REST_BASE ?? 'https://api.binance.com';
 
 /** Floor an epoch to its UTC minute bucket. */
 export function bucketStart(epochSeconds, granularity = GRANULARITY_SECONDS) {
@@ -187,32 +218,37 @@ export async function fetchHistory() {
 export function createLiveFeed() {
   const candles = [];
   const clients = new Set();
-  let socket = null;
-  let endpointIndex = 0;
-  let reconnectDelayMs = RECONNECT_BASE_MS;
-  let reconnectTimer = null;
-  let pingTimer = null;
-  let statusTimer = null;
-  let connectTimer = null;
-  let historyTimer = null;
   let seeded = false;
+  let seededBy = null;
+  let source = null;
+  let connected = false;
   let lastTick = null;
   let lastTickAtMs = 0;
-  let connectAttempts = 0;
-  let lastError = null;
+  let statusTimer = null;
+  let trialTimer = null;
+
+  const binanceState = { endpoint: null, connectAttempts: 0, lastError: null };
+  const derivState = { endpoint: null, connectAttempts: 0, lastError: null };
 
   function status() {
     const nowMs = Date.now();
+    const active = source === 'binance' ? binanceState : source === 'deriv' ? derivState : null;
     return {
-      connected: socket !== null && socket.readyState === 1,
-      symbol: SYMBOL,
+      connected,
+      source,
+      sourceLabel: source === 'binance' ? 'Binance' : source === 'deriv' ? 'Deriv' : null,
+      symbol: source === 'deriv' ? DERIV_SYMBOL : SYMBOL,
       candles: candles.length,
       lastTick,
       lastTickAgeMs: lastTickAtMs > 0 ? nowMs - lastTickAtMs : null,
       serverTime: Math.floor(nowMs / 1000),
-      endpoint: ENDPOINTS[endpointIndex] ?? null,
-      connectAttempts,
-      lastError,
+      endpoint: active?.endpoint ?? binanceState.endpoint,
+      connectAttempts: active?.connectAttempts ?? binanceState.connectAttempts,
+      // Before any driver seeds, show whichever error exists (diagnostic).
+      // After a driver wins, only its own error counts — the loser's stale
+      // failure must not look like the live feed is broken.
+      lastError:
+        active?.lastError ?? (source === null ? (binanceState.lastError ?? derivState.lastError) : null),
     };
   }
 
@@ -231,195 +267,509 @@ export function createLiveFeed() {
     broadcast('status', status());
   }
 
-  function scheduleReconnect() {
-    if (reconnectTimer) return;
-    const delay = reconnectDelayMs;
-    reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      // A live socket may have recovered after the failure that scheduled
-      // this; never open a second connection alongside it.
-      if (socket !== null && socket.readyState === 1) return;
-      endpointIndex = (endpointIndex + 1) % ENDPOINTS.length;
-      connect();
-    }, delay);
+  /** First driver to seed owns the feed; later seeds are ignored. */
+  function trySeed(bars, sourceName) {
+    if (seeded) return false;
+    mergeCandles(candles, bars);
+    if (candles.length === 0) return false;
+    seeded = true;
+    seededBy = sourceName;
+    source = sourceName;
+    console.log(`[live] seeded ${candles.length} candles from ${sourceName}`);
+    broadcastStatus();
+    return true;
   }
 
-  function stopTimers() {
-    if (pingTimer) {
-      clearInterval(pingTimer);
-      pingTimer = null;
-    }
-    if (connectTimer) {
-      clearTimeout(connectTimer);
-      connectTimer = null;
-    }
-    if (historyTimer) {
-      clearTimeout(historyTimer);
-      historyTimer = null;
-    }
-  }
-
-  function handleTradeMessage(data) {
-    // Binance trade stream format:
-    // { "e": "trade", "E": 123456789, "s": "PAXGUSDT", "t": 12345, "p": "1234.56", "q": "0.10", "T": 123456785, "m": true, "M": true }
-    const quote = Number(data.p);
-    const epochMs = Number(data.T); // trade time in milliseconds
-    if (!Number.isFinite(quote) || !Number.isFinite(epochMs)) return;
-    const epoch = epochMs / 1000;
-    lastTick = epoch;
+  function onTick(epochSeconds, quote) {
+    if (!seeded) return;
+    lastTick = epochSeconds;
     lastTickAtMs = Date.now();
-    const { closed, forming } = applyTick(candles, epoch, quote);
+    const { closed, forming } = applyTick(candles, epochSeconds, quote);
     if (closed) broadcast('candle', closed);
     if (forming) broadcast('tick', { ...forming });
   }
 
-  function handleTickerMessage(data) {
-    // Binance ticker stream format (24hr ticker):
-    // { "e": "24hrTicker", "E": 123456789, "s": "PAXGUSDT", "c": "0.0025", ... }
-    const quote = Number(data.c); // last price
-    const epochMs = Number(data.E); // event time in milliseconds
-    if (!Number.isFinite(quote) || !Number.isFinite(epochMs)) return;
-    const epoch = epochMs / 1000;
-    lastTick = epoch;
-    lastTickAtMs = Date.now();
-    const { closed, forming } = applyTick(candles, epoch, quote);
-    if (closed) broadcast('candle', closed);
-    if (forming) broadcast('tick', { ...forming });
+  function setConnected(value) {
+    if (connected === value) return;
+    connected = value;
+    broadcastStatus();
   }
 
-  function handleMessage(raw) {
-    let data;
-    try {
-      data = JSON.parse(String(raw));
-    } catch {
-      return;
-    }
+  // ---- Binance driver (preferred source) ----
 
-    // Handle combined stream format (when using /stream?streams=...)
-    if (data.stream && data.data) {
-      data = data.data;
-    }
+  const binance = (() => {
+    let socket = null;
+    let endpointIndex = 0;
+    let reconnectDelayMs = RECONNECT_BASE_MS;
+    let reconnectTimer = null;
+    let pingTimer = null;
+    let connectTimer = null;
+    let stopped = false;
 
-    if (data.e === 'trade') {
-      handleTradeMessage(data);
-      return;
-    }
-
-    if (data.e === '24hrTicker') {
-      handleTickerMessage(data);
-      return;
-    }
-
-    // Ignore other message types (ping/pong responses, etc.)
-  }
-
-  async function connect() {
-    const url = ENDPOINTS[endpointIndex] ?? ENDPOINTS[0];
-    connectAttempts += 1;
-    console.log(`[live] connect attempt ${connectAttempts} to ${url}`);
-    let next;
-    try {
-      next = new WebSocket(url);
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
-      console.error(`[live] WebSocket create failed: ${lastError}`);
-      scheduleReconnect();
-      return;
-    }
-    socket = next;
-
-    // A handshake that never completes must not park the feed forever.
-    connectTimer = setTimeout(() => {
-      if (socket === next && next.readyState !== 1) {
-        lastError = `connect timeout after ${CONNECT_TIMEOUT_MS} ms`;
-        console.error(`[live] ${lastError} (${url})`);
-        try {
-          next.close();
-        } catch {
-          // Already gone; the close handler schedules the reconnect.
-        }
-        scheduleReconnect();
-      }
-    }, CONNECT_TIMEOUT_MS);
-
-    next.addEventListener('open', async () => {
-      console.log(`[live] connected to ${url}`);
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
+    function scheduleReconnect() {
+      if (stopped || reconnectTimer) return;
+      const delay = reconnectDelayMs;
+      reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
+      reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
+        if (stopped) return;
+        // A live socket may have recovered after the failure that scheduled
+        // this; never open a second connection alongside it.
+        if (socket !== null && socket.readyState === 1) return;
+        endpointIndex = (endpointIndex + 1) % BINANCE_ENDPOINTS.length;
+        connect();
+      }, delay);
+    }
+
+    function stopTimers() {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
       }
       if (connectTimer) {
         clearTimeout(connectTimer);
         connectTimer = null;
       }
+    }
 
-      // Backfill history via REST on first connect or after reconnect
-      if (!seeded) {
-        try {
-          console.log('[live] fetching history from Binance REST...');
-          const history = await fetchHistory();
-          mergeCandles(candles, history);
-          seeded = true;
-          reconnectDelayMs = RECONNECT_BASE_MS;
-          console.log(`[live] seeded ${candles.length} candles from REST`);
-          broadcastStatus();
-        } catch (error) {
-          lastError = error instanceof Error ? error.message : String(error);
-          console.error(`[live] history fetch failed: ${lastError}`);
-          // Don't reconnect immediately; let the WebSocket stay alive for live ticks
-          // and retry history on next reconnect
-        }
-      } else {
-        // Already seeded, just broadcast status
-        broadcastStatus();
+    function handleTradeMessage(data) {
+      // Binance trade stream format:
+      // { "e": "trade", "E": 123456789, "s": "PAXGUSDT", "t": 12345, "p": "1234.56", "q": "0.10", "T": 123456785, "m": true, "M": true }
+      const quote = Number(data.p);
+      const epochMs = Number(data.T); // trade time in milliseconds
+      if (!Number.isFinite(quote) || !Number.isFinite(epochMs)) return;
+      onTick(epochMs / 1000, quote);
+    }
+
+    function handleTickerMessage(data) {
+      // Binance ticker stream format (24hr ticker):
+      // { "e": "24hrTicker", "E": 123456789, "s": "PAXGUSDT", "c": "0.0025", ... }
+      const quote = Number(data.c); // last price
+      const epochMs = Number(data.E); // event time in milliseconds
+      if (!Number.isFinite(quote) || !Number.isFinite(epochMs)) return;
+      onTick(epochMs / 1000, quote);
+    }
+
+    function handleMessage(raw) {
+      let data;
+      try {
+        data = JSON.parse(String(raw));
+      } catch {
+        return;
       }
 
+      // Handle combined stream format (when using /stream?streams=...)
+      if (data.stream && data.data) {
+        data = data.data;
+      }
+
+      if (data.e === 'trade') {
+        handleTradeMessage(data);
+        return;
+      }
+
+      if (data.e === '24hrTicker') {
+        handleTickerMessage(data);
+        return;
+      }
+
+      // Ignore other message types (ping/pong responses, etc.)
+    }
+
+    async function connect() {
+      if (stopped) return;
+      const url = BINANCE_ENDPOINTS[endpointIndex] ?? BINANCE_ENDPOINTS[0];
+      binanceState.endpoint = url;
+      binanceState.connectAttempts += 1;
+      console.log(`[live] Binance connect attempt ${binanceState.connectAttempts} to ${url}`);
+      let next;
+      try {
+        next = new WebSocket(url);
+      } catch (error) {
+        binanceState.lastError = error instanceof Error ? error.message : String(error);
+        console.error(`[live] Binance WebSocket create failed: ${binanceState.lastError}`);
+        scheduleReconnect();
+        return;
+      }
+      socket = next;
+
+      // A handshake that never completes must not park the feed forever.
+      connectTimer = setTimeout(() => {
+        if (socket === next && next.readyState !== 1) {
+          binanceState.lastError = `connect timeout after ${CONNECT_TIMEOUT_MS} ms`;
+          console.error(`[live] ${binanceState.lastError} (${url})`);
+          try {
+            next.close();
+          } catch {
+            // Already gone; the close handler schedules the reconnect.
+          }
+          scheduleReconnect();
+        }
+      }, CONNECT_TIMEOUT_MS);
+
+      next.addEventListener('open', async () => {
+        console.log(`[live] Binance connected to ${url}`);
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+
+        // Deriv already won the race: this driver is done.
+        if (seeded && source === 'deriv') {
+          stop();
+          return;
+        }
+
+        // Backfill history via REST on first connect or after reconnect.
+        if (!seeded) {
+          try {
+            console.log('[live] fetching history from Binance REST...');
+            const history = await fetchHistory();
+            if (stopped) return;
+            if (!trySeed(history, 'binance')) {
+              // Deriv seeded while the REST pages were in flight.
+              stop();
+              return;
+            }
+            // Binance won: stop Deriv's retry loop instead of letting it
+            // burn a failed connection attempt every 30 s forever.
+            deriv.stop();
+            reconnectDelayMs = RECONNECT_BASE_MS;
+            setConnected(true);
+            console.log(`[live] seeded ${candles.length} candles from Binance REST`);
+          } catch (error) {
+            binanceState.lastError = error instanceof Error ? error.message : String(error);
+            console.error(`[live] Binance history fetch failed: ${binanceState.lastError}`);
+            // Don't reconnect immediately; let the WebSocket stay alive for
+            // live ticks and retry history on next reconnect. The Deriv
+            // fallback starts on the trial timer regardless.
+          }
+        } else {
+          // Already seeded from Binance, just broadcast status.
+          broadcastStatus();
+        }
+
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        // Binance expects WebSocket ping/pong control frames; send ping every 30s.
+        pingTimer = setInterval(() => {
+          if (next.readyState === 1) {
+            try {
+              next.ping();
+            } catch {
+              // The socket is gone; its close handler schedules a reconnect.
+            }
+          }
+        }, PING_INTERVAL_MS);
+      });
+
+      next.addEventListener('message', (event) => handleMessage(event.data));
+
+      const onGone = (event) => {
+        if (socket !== next) return;
+        socket = null;
+        setConnected(false);
+        if (event) {
+          binanceState.lastError = `socket closed (code ${event.code ?? '?'})`;
+          console.error(`[live] ${binanceState.lastError} (${url})`);
+        }
+        stopTimers();
+        broadcastStatus();
+        scheduleReconnect();
+      };
+      next.addEventListener('close', onGone);
+      next.addEventListener('error', (event) => {
+        const message =
+          event && event.message ? String(event.message) : 'websocket error';
+        binanceState.lastError = message;
+        console.error(`[live] Binance socket error: ${message} (${url})`);
+        // The close event is supposed to follow and schedule the reconnect,
+        // but on some runtimes it never arrives for a failed handshake:
+        // schedule it here too (guarded, so a later close is a no-op).
+        scheduleReconnect();
+      });
+    }
+
+    function start() {
+      stopped = false;
+      connect();
+    }
+
+    function stop() {
+      stopped = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      stopTimers();
+      if (socket) {
+        try {
+          socket.close();
+        } catch {
+          // Already gone.
+        }
+        socket = null;
+      }
+    }
+
+    return { start, stop };
+  })();
+
+  // ---- Deriv driver (fallback source) ----
+
+  const deriv = (() => {
+    let socket = null;
+    let endpointIndex = 0;
+    let reconnectDelayMs = RECONNECT_BASE_MS;
+    let reconnectTimer = null;
+    let pingTimer = null;
+    let connectTimer = null;
+    let historyTimer = null;
+    let subscribed = false;
+    let stopped = false;
+
+    function scheduleReconnect() {
+      if (stopped || reconnectTimer) return;
+      const delay = reconnectDelayMs;
+      reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (socket !== null && socket.readyState === 1) return;
+        endpointIndex = (endpointIndex + 1) % DERIV_ENDPOINTS.length;
+        connect();
+      }, delay);
+    }
+
+    function stopTimers() {
       if (pingTimer) {
         clearInterval(pingTimer);
         pingTimer = null;
       }
-      // Binance expects WebSocket ping/pong control frames; send ping every 30s
-      pingTimer = setInterval(() => {
-        if (next.readyState === 1) {
-          try {
-            next.ping();
-          } catch {
-            // The socket is gone; its close handler schedules a reconnect.
-          }
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+      if (historyTimer) {
+        clearTimeout(historyTimer);
+        historyTimer = null;
+      }
+    }
+
+    function requestHistory() {
+      if (!socket || socket.readyState !== 1) return;
+      socket.send(
+        JSON.stringify({
+          ticks_history: DERIV_SYMBOL,
+          style: 'candles',
+          granularity: GRANULARITY_SECONDS,
+          count: HISTORY_COUNT,
+          end: 'latest',
+        }),
+      );
+    }
+
+    function subscribeTicks() {
+      if (!socket || socket.readyState !== 1) return;
+      subscribed = true;
+      socket.send(JSON.stringify({ ticks: DERIV_SYMBOL, subscribe: 1 }));
+    }
+
+    function handleMessage(raw) {
+      let data;
+      try {
+        data = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      if (data.error) {
+        console.error(`[live] Deriv error: ${data.error.code ?? ''} ${data.error.message ?? ''}`);
+        return;
+      }
+
+      if (data.msg_type === 'candles' && Array.isArray(data.candles)) {
+        if (historyTimer) {
+          clearTimeout(historyTimer);
+          historyTimer = null;
         }
-      }, PING_INTERVAL_MS);
-    });
+        const incoming = data.candles.map((bar) => ({
+          time: Number(bar.epoch),
+          open: Number(bar.open),
+          high: Number(bar.high),
+          low: Number(bar.low),
+          close: Number(bar.close),
+          // Deriv candle history carries no volume; live bars count ticks.
+          volume: 0,
+        }));
+        if (!trySeed(incoming, 'deriv')) {
+          // Binance already seeded: this driver is done.
+          stop();
+          return;
+        }
+        // Deriv won: stop Binance's retry loop instead of letting its
+        // failures keep flipping the shared connected flag.
+        binance.stop();
+        reconnectDelayMs = RECONNECT_BASE_MS;
+        subscribeTicks();
+        setConnected(true);
+        return;
+      }
 
-    next.addEventListener('message', (event) => handleMessage(event.data));
+      if (data.msg_type === 'tick' && data.tick) {
+        const tick = data.tick;
+        const quote = Number(tick.quote);
+        const epoch = Number(tick.epoch);
+        if (!Number.isFinite(quote) || !Number.isFinite(epoch)) return;
+        onTick(epoch, quote);
+        return;
+      }
 
-    const onGone = (event) => {
-      if (socket !== next) return;
-      socket = null;
-      if (event) {
-        lastError = `socket closed (code ${event.code ?? '?'})`;
-        console.error(`[live] ${lastError} (${url})`);
+      // Replies to our keepalive pings; nothing to do.
+    }
+
+    function connect() {
+      if (stopped) return;
+      const url = `${DERIV_ENDPOINTS[endpointIndex] ?? DERIV_ENDPOINTS[0]}?app_id=${DERIV_APP_ID}`;
+      derivState.endpoint = DERIV_ENDPOINTS[endpointIndex] ?? null;
+      derivState.connectAttempts += 1;
+      console.log(`[live] Deriv connect attempt ${derivState.connectAttempts} to ${DERIV_ENDPOINTS[endpointIndex]}`);
+      let next;
+      try {
+        next = new WebSocket(url);
+      } catch (error) {
+        derivState.lastError = error instanceof Error ? error.message : String(error);
+        console.error(`[live] Deriv WebSocket create failed: ${derivState.lastError}`);
+        scheduleReconnect();
+        return;
+      }
+      socket = next;
+
+      // A handshake that never completes (or a socket that opens but never
+      // answers the history request) must not park the feed forever: kill
+      // it and rotate to the next gateway.
+      connectTimer = setTimeout(() => {
+        if (socket === next && next.readyState !== 1) {
+          derivState.lastError = `connect timeout after ${CONNECT_TIMEOUT_MS} ms`;
+          console.error(`[live] ${derivState.lastError} (${DERIV_ENDPOINTS[endpointIndex]})`);
+          try {
+            next.close();
+          } catch {
+            // Already gone; the close handler schedules the reconnect.
+          }
+          // close() does not always produce a close event on a socket that
+          // never opened: schedule the reconnect here too (guarded).
+          scheduleReconnect();
+        }
+      }, CONNECT_TIMEOUT_MS);
+
+      next.addEventListener('open', () => {
+        console.log(`[live] Deriv connected to ${DERIV_ENDPOINTS[endpointIndex]}`);
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        subscribed = false;
+        requestHistory();
+        historyTimer = setTimeout(() => {
+          if (socket === next && !seeded) {
+            derivState.lastError = `history timeout after ${HISTORY_TIMEOUT_MS} ms`;
+            console.error(`[live] ${derivState.lastError} (${DERIV_ENDPOINTS[endpointIndex]})`);
+            try {
+              next.close();
+            } catch {
+              // Already gone; the close handler schedules the reconnect.
+            }
+            scheduleReconnect();
+          }
+        }, HISTORY_TIMEOUT_MS);
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        pingTimer = setInterval(() => {
+          if (next.readyState === 1) {
+            try {
+              next.send(JSON.stringify({ ping: 1 }));
+            } catch {
+              // The socket is gone; its close handler schedules a reconnect.
+            }
+          }
+        }, PING_INTERVAL_MS);
+      });
+
+      next.addEventListener('message', (event) => handleMessage(event.data));
+
+      const onGone = (event) => {
+        if (socket !== next) return;
+        socket = null;
+        subscribed = false;
+        setConnected(false);
+        if (event) {
+          derivState.lastError = `socket closed (code ${event.code ?? '?'})`;
+          console.error(`[live] ${derivState.lastError} (${DERIV_ENDPOINTS[endpointIndex]})`);
+        }
+        stopTimers();
+        broadcastStatus();
+        scheduleReconnect();
+      };
+      next.addEventListener('close', onGone);
+      next.addEventListener('error', (event) => {
+        const message =
+          event && event.message ? String(event.message) : 'websocket error';
+        derivState.lastError = message;
+        console.error(`[live] Deriv socket error: ${message} (${DERIV_ENDPOINTS[endpointIndex]})`);
+        // The close event is supposed to follow and schedule the reconnect,
+        // but on some runtimes it never arrives for a failed handshake:
+        // schedule it here too (guarded, so a later close is a no-op).
+        scheduleReconnect();
+      });
+    }
+
+    function start() {
+      stopped = false;
+      connect();
+    }
+
+    function stop() {
+      stopped = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
       }
       stopTimers();
-      broadcastStatus();
-      scheduleReconnect();
-    };
-    next.addEventListener('close', onGone);
-    next.addEventListener('error', (event) => {
-      const message =
-        event && event.message ? String(event.message) : 'websocket error';
-      lastError = message;
-      console.error(`[live] socket error: ${message} (${url})`);
-      // The close event is supposed to follow and schedule the reconnect,
-      // but on some runtimes it never arrives for a failed handshake:
-      // schedule it here too (guarded, so a later close is a no-op).
-      scheduleReconnect();
-    });
-  }
+      if (socket) {
+        try {
+          socket.close();
+        } catch {
+          // Already gone.
+        }
+        socket = null;
+      }
+    }
+
+    return { start, stop };
+  })();
 
   function start() {
     statusTimer = setInterval(broadcastStatus, STATUS_INTERVAL_MS);
-    connect();
+    binance.start();
+    // Binance gets a head start; if it has not seeded by then, the Deriv
+    // fallback starts. Whichever seeds first owns the feed (see trySeed).
+    trialTimer = setTimeout(() => {
+      if (!seeded) {
+        console.log('[live] Binance trial expired, starting Deriv fallback');
+        deriv.start();
+      }
+    }, BINANCE_TRIAL_MS);
   }
 
   function snapshotBuffer() {
@@ -448,6 +798,9 @@ export function createLiveFeed() {
     removeClient,
     get seeded() {
       return seeded;
+    },
+    get source() {
+      return source;
     },
     get clientCount() {
       return clients.size;

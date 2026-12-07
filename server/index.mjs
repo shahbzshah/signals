@@ -11,8 +11,8 @@ const host = process.env.HOST ?? '127.0.0.1';
 const app = express();
 app.disable('x-powered-by');
 
-// The live Deriv feed starts in the background: the HTTP server answers
-// immediately while the feed seeds its candle history.
+// The live feed starts in the background: Binance first, Deriv as fallback.
+// The HTTP server answers immediately while the feed seeds its history.
 const live = createLiveFeed();
 live.start();
 
