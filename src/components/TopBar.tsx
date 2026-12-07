@@ -77,15 +77,15 @@ function TopBarImpl({
   const [draft, setDraft] = useState<DraftOptions>(() => toDraft(options));
   const popoverRef = useRef<HTMLDivElement>(null);
   const parsed = parseDraft(draft);
-  // Fresh ticks in the last 15 seconds mean the market is moving now.
+  // Liveness is the connection itself: the server already drops `connected`
+  // after 3 consecutive failed polls/heartbeats. The last-tick age is not a
+  // liveness signal — the GoldAPI source only moves its price every ~30–60 s,
+  // so a tick age above 15 s is normal there, not a pause.
   const liveNow =
-    liveStatus !== null &&
-    liveStatus.connected &&
-    liveStatus.streamOpen &&
-    liveStatus.lastTickAgeMs !== null &&
-    liveStatus.lastTickAgeMs < 15000;
+    liveStatus !== null && liveStatus.connected && liveStatus.streamOpen;
   const feedKnown = liveStatus !== null && liveStatus.connected;
   const liveLabel = liveNow ? 'LIVE' : feedKnown ? 'PAUSED' : 'CONNECTING';
+  const sourceLabel = liveStatus?.sourceLabel ?? 'Deriv';
   const defaultsActive =
     parsed.options !== null &&
     parsed.options.fastLength === DEFAULT_ENGINE_OPTIONS.fastLength &&
@@ -143,7 +143,7 @@ function TopBarImpl({
           className={`size-1.5 rounded-full ${liveNow ? 'bg-bull' : feedKnown ? 'bg-gold' : 'bg-bear'}`}
           aria-hidden="true"
         />
-        <span className="section-label">Deriv live</span>
+        <span className="section-label">{sourceLabel} live</span>
         <span className={`numeric text-micro ${liveNow ? 'text-bull' : feedKnown ? 'text-gold' : 'text-bear'}`}>
           {liveLabel}
         </span>

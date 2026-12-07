@@ -27,12 +27,11 @@ function formatTickAge(liveStatus: LiveStatusWithStream | null): string {
 }
 
 function StatusBarImpl({ snapshot, liveStatus, loading, phase }: StatusBarProps) {
+  // Liveness is the connection itself (see TopBar): the server drops
+  // `connected` after 3 consecutive failed polls, and the GoldAPI source only
+  // moves its price every ~30–60 s, so tick age alone must not flip the badge.
   const liveNow =
-    liveStatus !== null &&
-    liveStatus.connected &&
-    liveStatus.streamOpen &&
-    liveStatus.lastTickAgeMs !== null &&
-    liveStatus.lastTickAgeMs < 15000;
+    liveStatus !== null && liveStatus.connected && liveStatus.streamOpen;
   const feedKnown = liveStatus !== null && liveStatus.connected;
 
   return (
@@ -43,12 +42,9 @@ function StatusBarImpl({ snapshot, liveStatus, loading, phase }: StatusBarProps)
       </span>
       {snapshot ? (
         <>
-          <span className="numeric text-micro text-muted">Deriv live</span>
-          <span className="text-faint" aria-hidden="true">
-            ·
-          </span>
-          <span className="numeric text-micro text-faint">
-            {formatInteger(snapshot.bars)} bars · {formatInteger(snapshot.signals.count)} signals
+          <span className="numeric text-micro text-muted">
+            {liveStatus?.sourceLabel ?? 'Live'} · {formatInteger(snapshot.bars)} bars ·{' '}
+            {formatInteger(snapshot.signals.count)} signals
           </span>
           <span className="text-faint" aria-hidden="true">
             ·

@@ -1,21 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { applyTick, bucketStart, encodeXAU1, mergeCandles } from './liveFeed.mjs';
+import { applyTick, bucketStart, encodeXAU1, mergeCandles, shiftCandles } from './liveFeed.mjs';
 
 describe('bucketStart', () => {
   it('floors an epoch to its UTC minute', () => {
-    expect(bucketStart(1_765_000_061)).toBe(1_765_000_060);
-    expect(bucketStart(1_765_000_060)).toBe(1_765_000_060);
-    expect(bucketStart(1_765_000_119)).toBe(1_765_000_060);
+    // 1_765_000_020 is a minute boundary (29,416,667 × 60).
+    expect(bucketStart(1_765_000_021)).toBe(1_765_000_020);
+    expect(bucketStart(1_765_000_020)).toBe(1_765_000_020);
+    expect(bucketStart(1_765_000_079)).toBe(1_765_000_020);
   });
 });
 
 describe('applyTick', () => {
+  // Minute buckets used below: [1_765_000_020, 1_765_000_080) then
+  // [1_765_000_080, 1_765_000_140). The :25/:30/:50 ticks share a bucket.
   it('opens the forming bar on the first tick and folds later ticks into it', () => {
     const candles = [];
-    const first = applyTick(candles, 1_765_000_005, 4000);
+    const first = applyTick(candles, 1_765_000_025, 4000);
     expect(first.closed).toBeNull();
     expect(first.forming).toEqual({
-      time: 1_765_000_000,
+      time: 1_765_000_020,
       open: 4000,
       high: 4000,
       low: 4000,
@@ -37,11 +40,11 @@ describe('applyTick', () => {
 
   it('closes the old bar and opens a new one when the minute rolls over', () => {
     const candles = [];
-    applyTick(candles, 1_765_000_005, 4000);
+    applyTick(candles, 1_765_000_025, 4000);
     applyTick(candles, 1_765_000_030, 4001);
-    const rolled = applyTick(candles, 1_765_000_065, 4003);
+    const rolled = applyTick(candles, 1_765_000_085, 4003);
     expect(rolled.closed).toEqual({
-      time: 1_765_000_000,
+      time: 1_765_000_020,
       open: 4000,
       high: 4001,
       low: 4000,
@@ -49,7 +52,7 @@ describe('applyTick', () => {
       volume: 2,
     });
     expect(rolled.forming).toEqual({
-      time: 1_765_000_060,
+      time: 1_765_000_080,
       open: 4003,
       high: 4003,
       low: 4003,
@@ -61,7 +64,7 @@ describe('applyTick', () => {
 
   it('ignores a stale tick from an earlier minute', () => {
     const candles = [];
-    applyTick(candles, 1_765_000_065, 4003);
+    applyTick(candles, 1_765_000_085, 4003);
     const stale = applyTick(candles, 1_765_000_010, 3990);
     expect(stale.closed).toBeNull();
     expect(stale.forming).toBeNull();
@@ -84,6 +87,22 @@ describe('mergeCandles', () => {
     ]);
     expect(added).toBe(2);
     expect(existing.map((bar) => bar.time)).toEqual([100, 160, 220, 280]);
+  });
+});
+
+describe('shiftCandles', () => {
+  it('shifts every price by the spread without changing shape', () => {
+    const shifted = shiftCandles(
+      [
+        { time: 100, open: 3790, high: 3792, low: 3789, close: 3791, volume: 12 },
+        { time: 160, open: 3791, high: 3793, low: 3790, close: 3792, volume: 9 },
+      ],
+      -28,
+    );
+    expect(shifted[0]).toEqual({ time: 100, open: 3762, high: 3764, low: 3761, close: 3763, volume: 12 });
+    expect(shifted[1]?.close).toBe(3764);
+    // Ranges (ATR inputs) are untouched by the shift.
+    expect(shifted[0].high - shifted[0].low).toBe(3);
   });
 });
 

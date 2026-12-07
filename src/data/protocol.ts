@@ -2,6 +2,9 @@ import type { Candle, EngineOptions, Timeframe, ZoneSeries } from '../engine/typ
 
 export interface LiveStatus {
   connected: boolean;
+  /** 'deriv' | 'gold-api' | null (not seeded yet). */
+  source: string | null;
+  sourceLabel: string | null;
   symbol: string;
   candles: number;
   lastTick: number | null;
