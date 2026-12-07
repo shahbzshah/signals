@@ -172,6 +172,9 @@ export function createLiveFeed() {
     reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
+      // A live socket may have recovered after the failure that scheduled
+      // this; never open a second connection alongside it.
+      if (socket !== null && socket.readyState === 1) return;
       endpointIndex = (endpointIndex + 1) % ENDPOINTS.length;
       connect();
     }, delay);
@@ -288,11 +291,18 @@ export function createLiveFeed() {
         } catch {
           // Already gone; the close handler schedules the reconnect.
         }
+        // close() does not always produce a close event on a socket that
+        // never opened: schedule the reconnect here too (guarded).
+        scheduleReconnect();
       }
     }, CONNECT_TIMEOUT_MS);
 
     next.addEventListener('open', () => {
       console.log(`[live] connected to ${ENDPOINTS[endpointIndex]}`);
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       if (connectTimer) {
         clearTimeout(connectTimer);
         connectTimer = null;
@@ -308,6 +318,7 @@ export function createLiveFeed() {
           } catch {
             // Already gone; the close handler schedules the reconnect.
           }
+          scheduleReconnect();
         }
       }, HISTORY_TIMEOUT_MS);
       if (pingTimer) {
@@ -345,7 +356,10 @@ export function createLiveFeed() {
         event && event.message ? String(event.message) : 'websocket error';
       lastError = message;
       console.error(`[live] socket error: ${message} (${ENDPOINTS[endpointIndex]})`);
-      // The close event follows and schedules the reconnect.
+      // The close event is supposed to follow and schedule the reconnect,
+      // but on some runtimes it never arrives for a failed handshake:
+      // schedule it here too (guarded, so a later close is a no-op).
+      scheduleReconnect();
     });
   }
 
