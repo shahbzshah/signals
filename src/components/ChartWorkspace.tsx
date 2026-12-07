@@ -251,6 +251,10 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
   const nextSignalRef = useRef(0);
   const followRef = useRef(true);
   const internalRef = useRef(false);
+  // The operator panned the price scale by hand (vertical drag): the price
+  // view stays where they put it until they double-tap to reset. While set,
+  // neither a time pan nor a new bar re-enables price auto-scale.
+  const pricePannedRef = useRef(false);
   const macdOverlayRef = useRef<HTMLDivElement>(null);
   const tradeLinesRef = useRef<IPriceLine[]>([]);
   const lastAppliedRef = useRef<{ time: number; open: number; high: number; low: number; close: number; volume: number } | null>(null);
@@ -570,10 +574,15 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
           typeof time === 'number' ? `${formatDate(time)} ${formatTime(time)} UTC` : '',
       },
       handleScroll: {
-        mouseWheel: true,
+        // Wheel zooms the time scale (handleScale.mouseWheel); scrolling
+        // the wheel must not also pan time, or zoom fights the drag.
+        mouseWheel: false,
         pressedMouseMove: true,
         horzTouchDrag: true,
-        vertTouchDrag: false,
+        // Vertical touch drag pans the price scale — the user moves the
+        // chart up/down with a finger. Mouse vertical drag is handled
+        // below (the library has no vertical mouse pan).
+        vertTouchDrag: true,
       },
       handleScale: {
         axisPressedMouseMove: { time: true, price: true },
@@ -708,11 +717,19 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     };
     chartRef.current = chart;
 
+    // The window shift fires on a timer, not inside the drag: shifting the
+    // 200-bar window while the pointer is still moving compounds with the
+    // library's own drag and throws the chart 2–6× further than the hand
+    // moved (and sometimes the wrong way). The shift runs once, 150 ms
+    // after the range stops changing — i.e. after the drag ends.
+    let shiftTimer: number | null = null;
+
     const handleRange = (range: LogicalRange | null) => {
       if (!range || internalRef.current) return;
       // The operator panned or zoomed by hand: a manual price fit from an
-      // inspected trade must not pin the axis afterwards.
-      resumeAutoScale();
+      // inspected trade must not pin the axis afterwards — unless the
+      // operator deliberately panned the price, which sticks until reset.
+      if (!pricePannedRef.current) resumeAutoScale();
       const current = dataRef.current;
       if (!current) return;
       const { start, end } = windowRef.current;
@@ -721,15 +738,38 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
 
       followRef.current = range.to >= length - 10;
 
-      if (range.from < PAN_MARGIN && start > 0) {
-        const nextStart = Math.max(0, start - PAN_SHIFT);
-        const nextEnd = Math.min(current.bars, nextStart + WINDOW_SIZE);
-        applyWindow(nextStart, nextEnd, { preserve: true });
-      } else if (range.to > length - PAN_MARGIN && end < current.bars) {
-        const nextEnd = Math.min(current.bars, end + PAN_SHIFT);
-        const nextStart = Math.max(0, nextEnd - WINDOW_SIZE);
-        applyWindow(nextStart, nextEnd, { preserve: true });
+      // Clamp the view so a drag cannot run off into empty space past the
+      // live edge (or past the start of the loaded data). The clamp is
+      // idempotent, so it cannot fight the drag the way a window shift did.
+      const span = range.to - range.from;
+      let clamped: { from: number; to: number } | null = null;
+      if (range.to > length + 2) clamped = { from: length + 2 - span, to: length + 2 };
+      else if (start === 0 && range.from < -4) clamped = { from: -4, to: -4 + span };
+      if (clamped) {
+        internalRef.current = true;
+        chart.timeScale().setVisibleLogicalRange(clamped);
+        internalRef.current = false;
       }
+
+      if (shiftTimer !== null) window.clearTimeout(shiftTimer);
+      shiftTimer = window.setTimeout(() => {
+        shiftTimer = null;
+        const live = chart.timeScale().getVisibleLogicalRange();
+        const win = windowRef.current;
+        const cur = dataRef.current;
+        if (!live || !cur) return;
+        const len = win.end - win.start;
+        if (len <= 0) return;
+        if (live.from < PAN_MARGIN && win.start > 0) {
+          const nextStart = Math.max(0, win.start - PAN_SHIFT);
+          const nextEnd = Math.min(cur.bars, nextStart + WINDOW_SIZE);
+          applyWindow(nextStart, nextEnd, { preserve: true });
+        } else if (live.to > len - PAN_MARGIN && win.end < cur.bars) {
+          const nextEnd = Math.min(cur.bars, win.end + PAN_SHIFT);
+          const nextStart = Math.max(0, nextEnd - WINDOW_SIZE);
+          applyWindow(nextStart, nextEnd, { preserve: true });
+        }
+      }, 150);
     };
 
     const handleCrosshair = (param: { point?: unknown; time?: unknown; logical?: number | null }) => {
@@ -752,6 +792,51 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleRange);
     chart.timeScale().subscribeSizeChange(updateOverlayGeometry);
 
+    // Vertical mouse drag pans the price scale: the library has no vertical
+    // mouse pan (touch is covered by vertTouchDrag). Content follows the
+    // pointer — drag up, candles move up. Touch pointers are left to the
+    // library so the price is never shifted twice. A vertical drag pins
+    // the price view (auto-scale off) until a double-tap resets it.
+    let priceDrag: { startY: number; from: number; to: number } | null = null;
+    const priceScale = chart.priceScale('right');
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse' || event.button !== 0) return;
+      const rect = container.getBoundingClientRect();
+      const paneHeight = chart.panes()[0]?.getHeight() ?? 0;
+      if (event.clientY - rect.top > paneHeight) return;
+      const range = priceScale.getVisibleRange();
+      if (!range) return;
+      priceDrag = { startY: event.clientY - rect.top, from: range.from, to: range.to };
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (!priceDrag || event.pointerType !== 'mouse') return;
+      const rect = container.getBoundingClientRect();
+      const currentY = event.clientY - rect.top;
+      const dy = currentY - priceDrag.startY;
+      if (Math.abs(dy) < 4) return;
+      const anchor = candles.coordinateToPrice(priceDrag.startY);
+      const now = candles.coordinateToPrice(currentY);
+      if (anchor === null || now === null) return;
+      const shift = anchor - now;
+      if (!Number.isFinite(shift) || shift === 0) return;
+      priceScale.setAutoScale(false);
+      pricePannedRef.current = true;
+      priceScale.setVisibleRange({ from: priceDrag.from + shift, to: priceDrag.to + shift });
+    };
+    const onPointerUp = () => {
+      priceDrag = null;
+    };
+    const onDoubleClick = () => {
+      pricePannedRef.current = false;
+      resumeAutoScale();
+      followToEdge();
+    };
+    container.addEventListener('pointerdown', onPointerDown);
+    container.addEventListener('pointermove', onPointerMove);
+    container.addEventListener('pointerup', onPointerUp);
+    container.addEventListener('pointercancel', onPointerUp);
+    container.addEventListener('dblclick', onDoubleClick);
+
     updateOverlayGeometry();
     const observer = new ResizeObserver(() => {
       updateOverlayGeometry();
@@ -759,6 +844,12 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     observer.observe(container);
 
     return () => {
+      if (shiftTimer !== null) window.clearTimeout(shiftTimer);
+      container.removeEventListener('pointerdown', onPointerDown);
+      container.removeEventListener('pointermove', onPointerMove);
+      container.removeEventListener('pointerup', onPointerUp);
+      container.removeEventListener('pointercancel', onPointerUp);
+      container.removeEventListener('dblclick', onDoubleClick);
       observer.disconnect();
       chart.timeScale().unsubscribeSizeChange(updateOverlayGeometry);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRange);
@@ -777,6 +868,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     if (!current) return;
     dataRef.current = current;
     resumeAutoScale();
+    pricePannedRef.current = false;
     setHoveredBar(null);
 
     const end = current.bars;
@@ -836,7 +928,9 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       if (previous && bar.time > previous.time) {
         appendBar(last);
         if (followRef.current) {
-          resumeAutoScale();
+          // A hand-panned price view sticks: only resume auto-scale when
+          // the operator never panned the price.
+          if (!pricePannedRef.current) resumeAutoScale();
           followToEdge();
         }
       }

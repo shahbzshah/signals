@@ -72,3 +72,10 @@
 - [x] Verified locally against the mock (alternating trade/ticker in combined format): lastTickAge 212–361 ms, forming volume counts trades only. Tests 12 files / 71 pass; build clean.
 - [x] Deployed to Render 2026-12-07 ~22:37 EAT (deploy live on f854736): endpoint is the combined stream, lastTickAgeMs 1,044 ms then 484 ms on back-to-back checks — ticks now ~1/s instead of 75 s gaps.
 - [ ] Browser smoke on the live site after deploy (badge BINANCE LIVE with no Deriv flash; forming candle moves every second; in progress).
+
+## Stream watchdog + APK v1.0.2 (2026-12-07, commit 09a4c98 — Ziggy, on Megah's order: "still not moving even in the apk")
+- [x] Root cause (diagnosed, not guessed): the server was ticking fine (lastTickAge ~5 s), so the freeze was client-side — a half-open EventSource in the WebView fires no error, so the chart froze while the 15 s status poll still said LIVE. A 5 s watchdog now reconnects the stream after 20 s with no event (tick/candle/status) and resyncs the snapshot, healing missed minutes.
+- [x] APK v1.0.2 (versionCode 3): HOME_URL bumped to `?v=3` so the WebView cannot serve a cached old page. Built + signed (apksigner v1+v2 pass), delivered as `~/workspace/your_files/signals-app.apk`. Same package + keystore, installs over v1.0.1.
+- [x] Deployed to Render 2026-12-07 ~22:55 EAT (deploy live on 09a4c98): connected, Binance combined stream, lastTickAgeMs 778 ms.
+- [ ] Megah to install v1.0.2 and confirm the chart moves in the APK.
+- [ ] Chart-pan probe (browser, in progress): drag left/right/up/down, wheel + pinch zoom, divider drag, on desktop + phone viewports — user says moving the chart in any direction misbehaves.
