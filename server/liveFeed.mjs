@@ -34,6 +34,8 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 const PING_INTERVAL_MS = 30000;
 const STATUS_INTERVAL_MS = 10000;
+const CONNECT_TIMEOUT_MS = 10000;
+const HISTORY_TIMEOUT_MS = 20000;
 
 /** Floor an epoch to its UTC minute bucket. */
 export function bucketStart(epochSeconds, granularity = GRANULARITY_SECONDS) {
@@ -125,11 +127,14 @@ export function createLiveFeed() {
   let reconnectTimer = null;
   let pingTimer = null;
   let statusTimer = null;
+  let connectTimer = null;
+  let historyTimer = null;
   let seeded = false;
   let subscribed = false;
   let lastTick = null;
   let lastTickAtMs = 0;
   let connectAttempts = 0;
+  let lastError = null;
 
   function status() {
     const nowMs = Date.now();
@@ -142,6 +147,7 @@ export function createLiveFeed() {
       serverTime: Math.floor(nowMs / 1000),
       endpoint: ENDPOINTS[endpointIndex] ?? null,
       connectAttempts,
+      lastError,
     };
   }
 
@@ -175,6 +181,14 @@ export function createLiveFeed() {
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
+    }
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
+    if (historyTimer) {
+      clearTimeout(historyTimer);
+      historyTimer = null;
     }
   }
 
@@ -210,6 +224,10 @@ export function createLiveFeed() {
     }
 
     if (data.msg_type === 'candles' && Array.isArray(data.candles)) {
+      if (historyTimer) {
+        clearTimeout(historyTimer);
+        historyTimer = null;
+      }
       const incoming = data.candles.map((bar) => ({
         time: Number(bar.epoch),
         open: Number(bar.open),
@@ -246,21 +264,56 @@ export function createLiveFeed() {
   function connect() {
     const url = `${ENDPOINTS[endpointIndex] ?? ENDPOINTS[0]}?app_id=${APP_ID}`;
     connectAttempts += 1;
+    console.log(`[live] connect attempt ${connectAttempts} to ${ENDPOINTS[endpointIndex]}`);
     let next;
     try {
       next = new WebSocket(url);
     } catch (error) {
-      console.error(`[live] WebSocket create failed: ${error instanceof Error ? error.message : String(error)}`);
+      lastError = error instanceof Error ? error.message : String(error);
+      console.error(`[live] WebSocket create failed: ${lastError}`);
       scheduleReconnect();
       return;
     }
     socket = next;
 
+    // A handshake that never completes (or a socket that opens but never
+    // answers the history request) must not park the feed forever: kill
+    // it and rotate to the next gateway.
+    connectTimer = setTimeout(() => {
+      if (socket === next && next.readyState !== 1) {
+        lastError = `connect timeout after ${CONNECT_TIMEOUT_MS} ms`;
+        console.error(`[live] ${lastError} (${ENDPOINTS[endpointIndex]})`);
+        try {
+          next.close();
+        } catch {
+          // Already gone; the close handler schedules the reconnect.
+        }
+      }
+    }, CONNECT_TIMEOUT_MS);
+
     next.addEventListener('open', () => {
       console.log(`[live] connected to ${ENDPOINTS[endpointIndex]}`);
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
       subscribed = false;
       requestHistory();
-      stopTimers();
+      historyTimer = setTimeout(() => {
+        if (socket === next && !seeded) {
+          lastError = `history timeout after ${HISTORY_TIMEOUT_MS} ms`;
+          console.error(`[live] ${lastError} (${ENDPOINTS[endpointIndex]})`);
+          try {
+            next.close();
+          } catch {
+            // Already gone; the close handler schedules the reconnect.
+          }
+        }
+      }, HISTORY_TIMEOUT_MS);
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
       pingTimer = setInterval(() => {
         if (next.readyState === 1) {
           try {
@@ -274,16 +327,24 @@ export function createLiveFeed() {
 
     next.addEventListener('message', (event) => handleMessage(event.data));
 
-    const onGone = () => {
+    const onGone = (event) => {
       if (socket !== next) return;
       socket = null;
       subscribed = false;
+      if (event) {
+        lastError = `socket closed (code ${event.code ?? '?'})`;
+        console.error(`[live] ${lastError} (${ENDPOINTS[endpointIndex]})`);
+      }
       stopTimers();
       broadcastStatus();
       scheduleReconnect();
     };
     next.addEventListener('close', onGone);
-    next.addEventListener('error', () => {
+    next.addEventListener('error', (event) => {
+      const message =
+        event && event.message ? String(event.message) : 'websocket error';
+      lastError = message;
+      console.error(`[live] socket error: ${message} (${ENDPOINTS[endpointIndex]})`);
       // The close event follows and schedules the reconnect.
     });
   }

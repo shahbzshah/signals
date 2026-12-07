@@ -9,6 +9,7 @@ export interface LiveStatus {
   serverTime: number;
   endpoint: string | null;
   connectAttempts: number;
+  lastError: string | null;
 }
 
 /** LiveStatus plus the browser's view of the SSE stream itself. */
