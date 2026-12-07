@@ -17,12 +17,15 @@ const MAX_CANDLES = 6000;
 const APP_ID = process.env.DERIV_APP_ID ?? '1089';
 
 // Same failover list the Crash 1000 bot used: Deriv's public gateways.
+// The first entry is Deriv's public market-data gateway (no auth, and
+// the most reliable of the lot per the crash bot's notes).
 // DERIV_WS_URLS (comma-separated) overrides it — for local testing only.
 const ENDPOINTS = process.env.DERIV_WS_URLS
   ? process.env.DERIV_WS_URLS.split(',')
       .map((entry) => entry.trim())
       .filter(Boolean)
   : [
+      'wss://api.derivws.com/trading/v1/options/ws/public',
       'wss://ws.derivws.com/websockets/v3',
       'wss://ws.binaryws.com/websockets/v3',
       'wss://green.derivws.com/websockets/v3',
