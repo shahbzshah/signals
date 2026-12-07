@@ -78,4 +78,6 @@
 - [x] APK v1.0.2 (versionCode 3): HOME_URL bumped to `?v=3` so the WebView cannot serve a cached old page. Built + signed (apksigner v1+v2 pass), delivered as `~/workspace/your_files/signals-app.apk`. Same package + keystore, installs over v1.0.1.
 - [x] Deployed to Render 2026-12-07 ~22:55 EAT (deploy live on 09a4c98): connected, Binance combined stream, lastTickAgeMs 778 ms.
 - [ ] Megah to install v1.0.2 and confirm the chart moves in the APK.
-- [ ] Chart-pan probe (browser, in progress): drag left/right/up/down, wheel + pinch zoom, divider drag, on desktop + phone viewports — user says moving the chart in any direction misbehaves.
+- [x] Chart-pan probe 2026-12-07 22:54 EAT (browser): CONFIRMED broken — drag left jumped 2.5–6× the pointer (300px drag → +759px; 150px → +907px, inconsistent), drag right jumped the WRONG way (to 04 Dec, 2 days older) and could leave an almost-empty pane, vertical drag did nothing at all, wheel zoomed price only, divider drag started off-strip so its result is unreliable (morning session verified it working; code reads correct).
+- [ ] Chart-pan fix deployed 2026-12-07 ~23:03 EAT (commit 727134d, deploy live): window shift debounced 150 ms past drag end (never mid-drag), view clamped at the live edge and data start, vertTouchDrag on, custom vertical mouse-drag pans the price scale (pins until double-tap reset), wheel now zooms time. Re-probe in progress.
+- [ ] Megah to confirm panning feels right in the APK after the re-probe passes.

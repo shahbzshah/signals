@@ -44,10 +44,7 @@ const GOLD = '#C9A227';
 const BULL_VOLUME = 'rgba(31, 169, 113, 0.16)';
 const BEAR_VOLUME = 'rgba(217, 75, 87, 0.16)';
 
-const WINDOW_SIZE = 200;
 const VISIBLE_BARS = 150;
-const PAN_MARGIN = 60;
-const PAN_SHIFT = 100;
 
 interface ChartWorkspaceProps {
   data: AnalysisSnapshot;
@@ -389,20 +386,9 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       const current = dataRef.current;
       if (!chart || !current) return;
       const target = clamp(barIndex, 0, current.bars - 1);
-      const { start, end } = windowRef.current;
-      const length = end - start;
-
-      if (target < start || target >= end) {
-        const windowStart = clamp(
-          target - Math.floor(WINDOW_SIZE * 0.45),
-          0,
-          Math.max(0, current.bars - WINDOW_SIZE),
-        );
-        const windowEnd = Math.min(current.bars, windowStart + WINDOW_SIZE);
-        applyWindow(windowStart, windowEnd, {});
-      }
-
-      const local = target - windowRef.current.start;
+      // The window is the whole series, so the target is always inside it.
+      const length = current.bars;
+      const local = target;
       const span = Math.min(VISIBLE_BARS, length);
       const from = clamp(local - Math.floor(span / 2), 0, Math.max(0, length - span));
       const to = from + span;
@@ -506,15 +492,10 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
         updateArrows(windowRef.current.start, index + 1);
       }
 
-      // Keep the live window bounded. One periodic rebuild every
-      // WINDOW_SIZE bars is cheaper than growing a long-running series.
-      if (index + 1 - windowRef.current.start > WINDOW_SIZE * 2) {
-        const nextStart = Math.max(0, index + 1 - WINDOW_SIZE);
-        applyWindow(nextStart, index + 1, { preserve: !followRef.current });
-        if (followRef.current) followToEdge();
-      }
+      // The window is the whole series and only grows: a new bar appends
+      // and the range is left alone, so a panned view never gets yanked.
     },
-    [appendMacd, applyWindow, followToEdge, updateArrows],
+    [appendMacd, updateArrows],
   );
 
   // Create the chart once.
@@ -717,13 +698,14 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     };
     chartRef.current = chart;
 
-    // The window shift fires on a timer, not inside the drag: shifting the
-    // 200-bar window while the pointer is still moving compounds with the
-    // library's own drag and throws the chart 2–6× further than the hand
-    // moved (and sometimes the wrong way). The shift runs once, 150 ms
-    // after the range stops changing — i.e. after the drag ends.
-    let shiftTimer: number | null = null;
-
+    // The library pans and zooms natively across the whole series, so this
+    // handler only tracks whether the operator is following the live edge.
+    // It deliberately sets nothing: setVisibleLogicalRange applies on the
+    // next animation frame, so a range set made here would fire this
+    // handler again a frame later and feed back into itself — that loop
+    // was the jump. (The old 200-bar window had the same problem: sliding
+    // it while shifting the range pushed the view past the data into empty
+    // space, and the clamp put it back in the margin, so it shifted again.)
     const handleRange = (range: LogicalRange | null) => {
       if (!range || internalRef.current) return;
       // The operator panned or zoomed by hand: a manual price fit from an
@@ -737,39 +719,6 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       if (length <= 0) return;
 
       followRef.current = range.to >= length - 10;
-
-      // Clamp the view so a drag cannot run off into empty space past the
-      // live edge (or past the start of the loaded data). The clamp is
-      // idempotent, so it cannot fight the drag the way a window shift did.
-      const span = range.to - range.from;
-      let clamped: { from: number; to: number } | null = null;
-      if (range.to > length + 2) clamped = { from: length + 2 - span, to: length + 2 };
-      else if (start === 0 && range.from < -4) clamped = { from: -4, to: -4 + span };
-      if (clamped) {
-        internalRef.current = true;
-        chart.timeScale().setVisibleLogicalRange(clamped);
-        internalRef.current = false;
-      }
-
-      if (shiftTimer !== null) window.clearTimeout(shiftTimer);
-      shiftTimer = window.setTimeout(() => {
-        shiftTimer = null;
-        const live = chart.timeScale().getVisibleLogicalRange();
-        const win = windowRef.current;
-        const cur = dataRef.current;
-        if (!live || !cur) return;
-        const len = win.end - win.start;
-        if (len <= 0) return;
-        if (live.from < PAN_MARGIN && win.start > 0) {
-          const nextStart = Math.max(0, win.start - PAN_SHIFT);
-          const nextEnd = Math.min(cur.bars, nextStart + WINDOW_SIZE);
-          applyWindow(nextStart, nextEnd, { preserve: true });
-        } else if (live.to > len - PAN_MARGIN && win.end < cur.bars) {
-          const nextEnd = Math.min(cur.bars, win.end + PAN_SHIFT);
-          const nextStart = Math.max(0, nextEnd - WINDOW_SIZE);
-          applyWindow(nextStart, nextEnd, { preserve: true });
-        }
-      }, 150);
     };
 
     const handleCrosshair = (param: { point?: unknown; time?: unknown; logical?: number | null }) => {
@@ -844,7 +793,6 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     observer.observe(container);
 
     return () => {
-      if (shiftTimer !== null) window.clearTimeout(shiftTimer);
       container.removeEventListener('pointerdown', onPointerDown);
       container.removeEventListener('pointermove', onPointerMove);
       container.removeEventListener('pointerup', onPointerUp);
@@ -872,7 +820,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     setHoveredBar(null);
 
     const end = current.bars;
-    const start = Math.max(0, end - WINDOW_SIZE);
+    const start = 0;
     applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
     followRef.current = true;
     const last = end - 1;
