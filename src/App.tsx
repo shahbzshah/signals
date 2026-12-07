@@ -30,6 +30,12 @@ const PANEL_WIDTH_MIN = 220;
 const PANEL_WIDTH_MAX = 720;
 const PANEL_DRAG_STEP = 16;
 const LIVE_BAR_FLUSH_MS = 500;
+// The server pushes a status heartbeat every 10 s and ticker ticks ~1 s, so
+// 20 s without any stream event means the connection is dead — even if the
+// socket never errored (a half-open EventSource in a backgrounded WebView
+// just sits there, chart frozen, while the 15 s status poll still says
+// LIVE). The watchdog below forces a reconnect in that case.
+const STREAM_STALL_MS = 20000;
 const LOAD_RETRY_MS = 2000;
 const LOAD_RETRY_LIMIT = 45;
 
@@ -130,6 +136,7 @@ export default function App() {
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [analysisAttempt, setAnalysisAttempt] = useState(0);
   const [reloadAttempt, setReloadAttempt] = useState(0);
+  const [streamGeneration, setStreamGeneration] = useState(0);
   const [liveSeq, setLiveSeq] = useState(0);
 
   const [focusBar, setFocusBar] = useState<number | null>(null);
@@ -154,6 +161,8 @@ export default function App() {
   const alertedRef = useRef({ key: '', closedCount: 0 });
   const pendingBarRef = useRef<Candle | null>(null);
   const flushTimerRef = useRef<number | null>(null);
+  const lastStreamEventAtRef = useRef<number>(Date.now());
+  const forceResyncRef = useRef(false);
   const splitRef = useRef<HTMLDivElement | null>(null);
   const panelWidthRef = useRef(panelWidth);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -366,6 +375,7 @@ export default function App() {
     if (!liveReady) return;
     const source = new EventSource('/api/live/stream');
     let resyncOnOpen = false;
+    lastStreamEventAtRef.current = Date.now();
 
     const parseBar = (event: MessageEvent): Candle | null => {
       try {
@@ -376,14 +386,17 @@ export default function App() {
     };
 
     source.addEventListener('tick', (event: MessageEvent) => {
+      lastStreamEventAtRef.current = Date.now();
       const bar = parseBar(event);
       if (bar) queueLiveBar(bar, false);
     });
     source.addEventListener('candle', (event: MessageEvent) => {
+      lastStreamEventAtRef.current = Date.now();
       const bar = parseBar(event);
       if (bar) queueLiveBar(bar, true);
     });
     source.addEventListener('status', (event: MessageEvent) => {
+      lastStreamEventAtRef.current = Date.now();
       try {
         const next = JSON.parse(event.data) as LiveStatus;
         setLiveStatus({ ...next, streamOpen: true });
@@ -396,8 +409,10 @@ export default function App() {
       setLiveStatus((current) => (current ? { ...current, streamOpen: false } : current));
     };
     source.onopen = () => {
-      if (resyncOnOpen) {
+      lastStreamEventAtRef.current = Date.now();
+      if (resyncOnOpen || forceResyncRef.current) {
         resyncOnOpen = false;
+        forceResyncRef.current = false;
         setReloadAttempt((attempt) => attempt + 1);
       }
     };
@@ -409,7 +424,23 @@ export default function App() {
         flushTimerRef.current = null;
       }
     };
-  }, [liveReady, queueLiveBar]);
+  }, [liveReady, queueLiveBar, streamGeneration]);
+
+  // Stream watchdog: a half-open EventSource fires no error and no events,
+  // so the chart can freeze while the status poll still reports LIVE. If
+  // nothing arrives for STREAM_STALL_MS, drop the stream and open a fresh
+  // one (the open resyncs the snapshot, healing any missed minutes).
+  useEffect(() => {
+    if (!liveReady) return;
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastStreamEventAtRef.current > STREAM_STALL_MS) {
+        lastStreamEventAtRef.current = Date.now();
+        forceResyncRef.current = true;
+        setStreamGeneration((generation) => generation + 1);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [liveReady]);
 
   // Feed status poll: a safety net for the status line if the stream drops.
   useEffect(() => {
