@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { ChartWorkspace } from './components/ChartWorkspace';
 import { ReplayControls, type ReplaySpeed } from './components/ReplayControls';
 import { AlertPanel, SignalFeed, ZonePanel } from './components/SignalRail';
@@ -28,6 +29,23 @@ import { clamp, formatPrice, formatStamp } from './lib/format';
 
 const STORAGE_NOTIFICATIONS = 'xau.notifications';
 const STORAGE_CHIME = 'xau.chime';
+const STORAGE_PANEL_WIDTH = 'xau.panelWidth';
+const PANEL_WIDTH_DEFAULT = 348;
+const PANEL_WIDTH_MIN = 220;
+const PANEL_WIDTH_MAX = 720;
+const PANEL_DRAG_STEP = 16;
+
+function readStoredPanelWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_PANEL_WIDTH);
+    const value = raw === null ? Number.NaN : Number.parseInt(raw, 10);
+    return Number.isFinite(value)
+      ? clamp(value, PANEL_WIDTH_MIN, PANEL_WIDTH_MAX)
+      : PANEL_WIDTH_DEFAULT;
+  } catch {
+    return PANEL_WIDTH_DEFAULT;
+  }
+}
 
 function readStoredBool(key: string): boolean {
   try {
@@ -131,11 +149,92 @@ export default function App() {
   );
   const [chimeEnabled, setChimeEnabled] = useState(() => readStoredBool(STORAGE_CHIME));
 
+  const [panelWidth, setPanelWidth] = useState(readStoredPanelWidth);
+  const [panelDragging, setPanelDragging] = useState(false);
+
   const clientRef = useRef<MarketWorkerClient | null>(null);
   const requestSeqRef = useRef(0);
   const cursorRef = useRef(0);
   const previousCursorRef = useRef(0);
   const cursorKeyRef = useRef('');
+  const splitRef = useRef<HTMLDivElement | null>(null);
+  const panelWidthRef = useRef(panelWidth);
+  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  // Draggable chart/panel divider: the panel width is clamped so the chart
+  // always keeps at least 200px, and the choice persists across reloads.
+  const clampPanelWidth = useCallback((width: number) => {
+    const containerWidth = splitRef.current?.clientWidth ?? 0;
+    const max =
+      containerWidth > 0
+        ? Math.max(160, Math.min(PANEL_WIDTH_MAX, containerWidth - 200))
+        : PANEL_WIDTH_MAX;
+    const min = Math.min(PANEL_WIDTH_MIN, max);
+    return clamp(width, min, max);
+  }, []);
+
+  const applyPanelWidth = useCallback(
+    (width: number) => {
+      const next = clampPanelWidth(width);
+      panelWidthRef.current = next;
+      setPanelWidth(next);
+    },
+    [clampPanelWidth],
+  );
+
+  const persistPanelWidth = useCallback(() => {
+    try {
+      window.localStorage.setItem(STORAGE_PANEL_WIDTH, String(panelWidthRef.current));
+    } catch {
+      // Storage can be disabled; the width simply won't persist.
+    }
+  }, []);
+
+  const handleDividerPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      dragRef.current = { startX: event.clientX, startWidth: panelWidthRef.current };
+      setPanelDragging(true);
+    },
+    [],
+  );
+
+  const handleDividerPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      applyPanelWidth(drag.startWidth + (drag.startX - event.clientX));
+    },
+    [applyPanelWidth],
+  );
+
+  const handleDividerPointerUp = useCallback(() => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    setPanelDragging(false);
+    persistPanelWidth();
+  }, [persistPanelWidth]);
+
+  const handleDividerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        applyPanelWidth(panelWidthRef.current + PANEL_DRAG_STEP);
+        persistPanelWidth();
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        applyPanelWidth(panelWidthRef.current - PANEL_DRAG_STEP);
+        persistPanelWidth();
+      }
+    },
+    [applyPanelWidth, persistPanelWidth],
+  );
+
+  const resetPanelWidth = useCallback(() => {
+    applyPanelWidth(PANEL_WIDTH_DEFAULT);
+    persistPanelWidth();
+  }, [applyPanelWidth, persistPanelWidth]);
 
   cursorRef.current = cursor;
 
@@ -523,7 +622,11 @@ export default function App() {
         onToggleReplay={toggleReplay}
       />
 
-      <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_348px]">
+      <div
+        ref={splitRef}
+        className="grid min-h-0"
+        style={{ gridTemplateColumns: `minmax(0, 1fr) 12px ${panelWidth}px` }}
+      >
         <main className="relative min-h-0 min-w-0">
           {chart}
           {analysisError && snapshot && (
@@ -540,7 +643,44 @@ export default function App() {
           )}
         </main>
 
-        <aside className="flex min-h-0 flex-col border-l border-hairline bg-panel">
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize signal panel"
+          aria-valuenow={panelWidth}
+          aria-valuemin={PANEL_WIDTH_MIN}
+          aria-valuemax={PANEL_WIDTH_MAX}
+          tabIndex={0}
+          title="Drag to resize the panel — double-tap to reset"
+          onPointerDown={handleDividerPointerDown}
+          onPointerMove={handleDividerPointerMove}
+          onPointerUp={handleDividerPointerUp}
+          onPointerCancel={handleDividerPointerUp}
+          onDoubleClick={resetPanelWidth}
+          onKeyDown={handleDividerKeyDown}
+          className={`group relative z-20 w-3 cursor-col-resize touch-none select-none outline-none ${
+            panelDragging ? 'bg-gold/15' : 'hover:bg-gold/10 focus-visible:bg-gold/10'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`absolute left-1/2 top-0 h-full w-px -translate-x-1/2 ${
+              panelDragging ? 'bg-gold' : 'bg-hairline group-hover:bg-gold/60 group-focus-visible:bg-gold/60'
+            }`}
+          />
+          <span
+            aria-hidden="true"
+            className={`absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col gap-1 ${
+              panelDragging ? 'opacity-100' : 'opacity-60 group-hover:opacity-100 group-focus-visible:opacity-100'
+            }`}
+          >
+            <span className="h-1 w-1 rounded-full bg-muted" />
+            <span className="h-1 w-1 rounded-full bg-muted" />
+            <span className="h-1 w-1 rounded-full bg-muted" />
+          </span>
+        </div>
+
+        <aside className="flex min-h-0 flex-col bg-panel">
           {snapshot && replayActive && (
             <ReplayControls
               playing={playing}

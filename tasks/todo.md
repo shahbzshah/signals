@@ -17,3 +17,7 @@
 - [x] Replay scrubber fix (2026-12-06): immediate seek, dropped the 50 ms debounce that let the play clock fight the drag
 - [x] Chart trade drawing (2026-12-06): exit dots on closed trades (green = TP, red = SL, playhead-gated), dashed Entry/TP/SL price lines + header plan for the picked signal
 - [x] Focus fix (2026-12-06): tapping a signal pans the chart to its entry bar and fits SL..TP in view (also in replay); fit releases to auto-scale on play/pan/new analysis; exit dots bigger
+
+## Android APK (2026-12-07)
+- [x] WebView wrapper APK v1.0.0 (package com.shahbzshah.signals, label "XAU Signals", opens https://xau-signals-f8jp.onrender.com/): ~/workspace/your_files/signals-app.apk, project ~/workspace/signals-apk/, signed + verified (apksigner, 1 signer, cert to 2054). Signing key ~/workspace/signals-apk/keystore.jks (alias signals) — back it up, losing it blocks updates over this build.
+- [x] Draggable chart/panel divider (2026-12-07): drag the strip between the chart and the signal feed to resize (220-720px, chart keeps 200px); persists in localStorage; double-tap resets to 348px; arrow keys adjust
