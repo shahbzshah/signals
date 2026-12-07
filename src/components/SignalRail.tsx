@@ -19,16 +19,14 @@ const OVERSCAN = 6;
 interface SignalFeedProps {
   signals: SignalTable;
   timeframe: Timeframe;
-  replayActive: boolean;
-  revealedCount: number;
-  /** Bar the playhead (or the last bar, when replay is off) has reached. */
+  /** The live edge: trades resolve as soon as price touches TP/SL. */
   asOfBar: number;
   onSelectSignal: (barIndex: number) => void;
 }
 
 /**
- * A trade only counts as resolved once the playhead has passed its resolve
- * bar — during replay a trade whose TP/SL hit lies ahead still shows OPEN.
+ * A trade only counts as resolved once the live edge has passed its resolve
+ * bar — a trade whose TP/SL hit lies ahead still shows OPEN.
  */
 function tradeStatus(
   signals: SignalTable,
@@ -48,20 +46,13 @@ const STATUS_TONE: Record<'bull' | 'bear' | 'faint', string> = {
   faint: 'text-faint',
 };
 
-function SignalFeedImpl({
-  signals,
-  timeframe,
-  replayActive,
-  revealedCount,
-  asOfBar,
-  onSelectSignal,
-}: SignalFeedProps) {
+function SignalFeedImpl({ signals, timeframe, asOfBar, onSelectSignal }: SignalFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(360);
-  const count = replayActive ? Math.max(0, Math.min(revealedCount, signals.count)) : signals.count;
+  const count = signals.count;
 
-  // Win/loss tally over revealed trades, resolved only up to the playhead.
+  // Win/loss tally over all trades, resolved only up to the live edge.
   let wins = 0;
   let losses = 0;
   for (let index = 0; index < count; index += 1) {
@@ -85,7 +76,7 @@ function SignalFeedImpl({
   useEffect(() => {
     setScrollTop(0);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [timeframe, replayActive]);
+  }, [timeframe]);
 
   const startVisual = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const endVisual = Math.min(
@@ -105,10 +96,7 @@ function SignalFeedImpl({
           <span className="section-label">Signal feed</span>
           <span className="numeric text-micro text-faint">PP1</span>
         </div>
-        <span className="numeric text-micro text-muted">
-          {replayActive ? `${formatInteger(count)} / ` : ''}
-          {formatInteger(signals.count)}
-        </span>
+        <span className="numeric text-micro text-muted">{formatInteger(signals.count)}</span>
       </div>
 
       {count > 0 && (
@@ -135,14 +123,8 @@ function SignalFeedImpl({
       >
         {count === 0 ? (
           <div className="px-3 py-8 text-center">
-            <p className="text-label text-muted">
-              {replayActive ? 'No signals revealed yet.' : 'No signals in this dataset.'}
-            </p>
-            <p className="mt-1 text-micro text-faint">
-              {replayActive
-                ? 'Play or step the replay; the feed only shows closed candles.'
-                : 'Adjust the timeframe or engine parameters.'}
-            </p>
+            <p className="text-label text-muted">No signals in this feed.</p>
+            <p className="mt-1 text-micro text-faint">Adjust the timeframe or engine parameters.</p>
           </div>
         ) : (
           <div className="relative" style={{ height: count * ROW_HEIGHT }}>
@@ -234,7 +216,7 @@ export function AlertPanelImpl({
     <section className="border-t border-hairline px-3 py-3" aria-label="Signal alerts">
       <div className="flex items-center justify-between">
         <span className="section-label">Alerts</span>
-        <span className="text-micro text-faint">Replay events only</span>
+        <span className="text-micro text-faint">Live signals only</span>
       </div>
 
       <div className="mt-2 space-y-2">

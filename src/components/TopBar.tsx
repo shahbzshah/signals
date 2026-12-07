@@ -1,26 +1,20 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import type { DatasetMeta } from '../data/protocol';
+import type { LiveStatusWithStream } from '../data/protocol';
 import {
   DEFAULT_ENGINE_OPTIONS,
   TIMEFRAMES,
   type EngineOptions,
   type Timeframe,
 } from '../engine/types';
-import { formatInteger } from '../lib/format';
-import { ChevronDownIcon, PlayIcon } from './Icons';
+import { ChevronDownIcon } from './Icons';
 
 interface TopBarProps {
-  datasets: DatasetMeta[];
-  datasetId: string;
   timeframe: Timeframe;
   options: EngineOptions;
-  replayActive: boolean;
-  replayDisabled: boolean;
+  liveStatus: LiveStatusWithStream | null;
   loading: boolean;
-  onDatasetChange: (datasetId: string) => void;
   onTimeframeChange: (timeframe: Timeframe) => void;
   onApplyOptions: (options: EngineOptions) => void;
-  onToggleReplay: () => void;
 }
 
 interface DraftOptions {
@@ -72,23 +66,26 @@ function parseDraft(draft: DraftOptions): { options: EngineOptions | null; error
 }
 
 function TopBarImpl({
-  datasets,
-  datasetId,
   timeframe,
   options,
-  replayActive,
-  replayDisabled,
+  liveStatus,
   loading,
-  onDatasetChange,
   onTimeframeChange,
   onApplyOptions,
-  onToggleReplay,
 }: TopBarProps) {
   const [engineOpen, setEngineOpen] = useState(false);
   const [draft, setDraft] = useState<DraftOptions>(() => toDraft(options));
   const popoverRef = useRef<HTMLDivElement>(null);
-  const source = datasets.find((dataset) => dataset.id === datasetId);
   const parsed = parseDraft(draft);
+  // Fresh ticks in the last 15 seconds mean the market is moving now.
+  const liveNow =
+    liveStatus !== null &&
+    liveStatus.connected &&
+    liveStatus.streamOpen &&
+    liveStatus.lastTickAgeMs !== null &&
+    liveStatus.lastTickAgeMs < 15000;
+  const feedKnown = liveStatus !== null && liveStatus.connected;
+  const liveLabel = liveNow ? 'LIVE' : feedKnown ? 'PAUSED' : 'CONNECTING';
   const defaultsActive =
     parsed.options !== null &&
     parsed.options.fastLength === DEFAULT_ENGINE_OPTIONS.fastLength &&
@@ -142,23 +139,14 @@ function TopBarImpl({
       <div className="my-2 w-px bg-hairline" aria-hidden="true" />
 
       <div className="flex items-center gap-2 px-3">
-        <span className="section-label">Source</span>
-        <div className="relative">
-          <select
-            value={datasetId}
-            onChange={(event) => onDatasetChange(event.target.value)}
-            className="desk-select"
-            aria-label="Dataset source"
-          >
-            {datasets.map((dataset) => (
-              <option key={dataset.id} value={dataset.id}>
-                {dataset.label} source · {formatInteger(dataset.bars)} bars
-              </option>
-            ))}
-            {datasets.length === 0 && <option value={datasetId}>Loading…</option>}
-          </select>
-          <ChevronDownIcon className="pointer-events-none absolute right-1.5 top-1/2 size-3 -translate-y-1/2 text-faint" />
-        </div>
+        <span
+          className={`size-1.5 rounded-full ${liveNow ? 'bg-bull' : feedKnown ? 'bg-gold' : 'bg-bear'}`}
+          aria-hidden="true"
+        />
+        <span className="section-label">Deriv live</span>
+        <span className={`numeric text-micro ${liveNow ? 'text-bull' : feedKnown ? 'text-gold' : 'text-bear'}`}>
+          {liveLabel}
+        </span>
       </div>
 
       <div className="my-2 w-px bg-hairline" aria-hidden="true" />
@@ -300,25 +288,7 @@ function TopBarImpl({
             </div>
           )}
         </div>
-
-        <button
-          type="button"
-          className="desk-button"
-          data-active={replayActive}
-          onClick={onToggleReplay}
-          aria-pressed={replayActive}
-          disabled={replayDisabled}
-        >
-          <PlayIcon className="size-2.5" />
-          Replay
-        </button>
       </div>
-
-      {source && (
-        <span className="sr-only">
-          {source.label} base data, {formatInteger(source.bars)} candles
-        </span>
-      )}
     </header>
   );
 }

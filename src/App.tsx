@@ -1,20 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { ChartWorkspace } from './components/ChartWorkspace';
-import { ReplayControls, type ReplaySpeed } from './components/ReplayControls';
 import { AlertPanel, SignalFeed, ZonePanel } from './components/SignalRail';
 import { StatusBar } from './components/StatusBar';
 import { TopBar } from './components/TopBar';
-import { MarketWorkerClient, fetchDatasetCatalog } from './data/marketClient';
-import type { AnalysisPhase, AnalysisSnapshot, DatasetMeta } from './data/protocol';
-import {
-  lowerBoundSignalBar,
-  upperBoundSignalBar,
-} from './data/protocol';
+import { MarketWorkerClient, fetchLiveStatus } from './data/marketClient';
+import type { AnalysisPhase, AnalysisSnapshot, LiveStatus, LiveStatusWithStream } from './data/protocol';
+import { upperBoundSignalBar } from './data/protocol';
 import {
   DEFAULT_ENGINE_OPTIONS,
-  TIMEFRAME_SECONDS,
-  TIMEFRAMES,
+  type Candle,
   type EngineOptions,
   type Timeframe,
 } from './engine/types';
@@ -34,18 +29,9 @@ const PANEL_WIDTH_DEFAULT = 348;
 const PANEL_WIDTH_MIN = 220;
 const PANEL_WIDTH_MAX = 720;
 const PANEL_DRAG_STEP = 16;
-
-function readStoredPanelWidth(): number {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_PANEL_WIDTH);
-    const value = raw === null ? Number.NaN : Number.parseInt(raw, 10);
-    return Number.isFinite(value)
-      ? clamp(value, PANEL_WIDTH_MIN, PANEL_WIDTH_MAX)
-      : PANEL_WIDTH_DEFAULT;
-  } catch {
-    return PANEL_WIDTH_DEFAULT;
-  }
-}
+const LIVE_BAR_FLUSH_MS = 500;
+const LOAD_RETRY_MS = 2000;
+const LOAD_RETRY_LIMIT = 45;
 
 function readStoredBool(key: string): boolean {
   try {
@@ -63,15 +49,16 @@ function storeBool(key: string, value: boolean) {
   }
 }
 
-function findBarAtOrBefore(times: Float64Array, target: number): number {
-  let low = 0;
-  let high = times.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if ((times[mid] ?? 0) <= target) low = mid + 1;
-    else high = mid;
+function readStoredPanelWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_PANEL_WIDTH);
+    const value = raw === null ? Number.NaN : Number.parseInt(raw, 10);
+    return Number.isFinite(value)
+      ? clamp(value, PANEL_WIDTH_MIN, PANEL_WIDTH_MAX)
+      : PANEL_WIDTH_DEFAULT;
+  } catch {
+    return PANEL_WIDTH_DEFAULT;
   }
-  return clamp(low > 0 ? low - 1 : 0, 0, Math.max(0, times.length - 1));
 }
 
 function optionsEqual(a: EngineOptions, b: EngineOptions): boolean {
@@ -82,6 +69,17 @@ function optionsEqual(a: EngineOptions, b: EngineOptions): boolean {
     a.zeroBreakConfirmBars === b.zeroBreakConfirmBars &&
     a.firstPerZoneOnly === b.firstPerZoneOnly
   );
+}
+
+function viewKey(timeframe: Timeframe, options: EngineOptions): string {
+  return [
+    timeframe,
+    options.fastLength,
+    options.slowLength,
+    options.signalLength,
+    options.zeroBreakConfirmBars,
+    options.firstPerZoneOnly ? 1 : 0,
+  ].join('/');
 }
 
 function LoadingPane({ label }: { label: string }) {
@@ -121,22 +119,18 @@ function ErrorPane({
 }
 
 export default function App() {
-  const [datasets, setDatasets] = useState<DatasetMeta[]>([]);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [datasetId, setDatasetId] = useState('gold-5m-1y');
   const [timeframe, setTimeframe] = useState<Timeframe>('5m');
   const [options, setOptions] = useState<EngineOptions>(DEFAULT_ENGINE_OPTIONS);
   const [snapshot, setSnapshot] = useState<AnalysisSnapshot | null>(null);
+  const [liveStatus, setLiveStatus] = useState<LiveStatusWithStream | null>(null);
+  const [liveReady, setLiveReady] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [phase, setPhase] = useState<AnalysisPhase | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [analysisAttempt, setAnalysisAttempt] = useState(0);
-
-  const [replayActive, setReplayActive] = useState(false);
-  const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState<ReplaySpeed>(1);
-  const [cursor, setCursor] = useState(0);
+  const [reloadAttempt, setReloadAttempt] = useState(0);
+  const [liveSeq, setLiveSeq] = useState(0);
 
   const [focusBar, setFocusBar] = useState<number | null>(null);
   const [focusToken, setFocusToken] = useState(0);
@@ -153,13 +147,19 @@ export default function App() {
   const [panelDragging, setPanelDragging] = useState(false);
 
   const clientRef = useRef<MarketWorkerClient | null>(null);
-  const requestSeqRef = useRef(0);
-  const cursorRef = useRef(0);
-  const previousCursorRef = useRef(0);
-  const cursorKeyRef = useRef('');
+  const loadSeqRef = useRef(0);
+  const analyzeSeqRef = useRef(0);
+  const timeframeRef = useRef(timeframe);
+  const optionsRef = useRef(options);
+  const alertedRef = useRef({ key: '', closedCount: 0 });
+  const pendingBarRef = useRef<Candle | null>(null);
+  const flushTimerRef = useRef<number | null>(null);
   const splitRef = useRef<HTMLDivElement | null>(null);
   const panelWidthRef = useRef(panelWidth);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  timeframeRef.current = timeframe;
+  optionsRef.current = options;
 
   // Draggable chart/panel divider: the panel width is clamped so the chart
   // always keeps at least 200px, and the choice persists across reloads.
@@ -236,37 +236,14 @@ export default function App() {
     persistPanelWidth();
   }, [applyPanelWidth, persistPanelWidth]);
 
-  cursorRef.current = cursor;
-
-  const sourceMeta = datasets.find((dataset) => dataset.id === datasetId) ?? null;
-
-  // Dataset catalog.
-  useEffect(() => {
-    let cancelled = false;
-    setCatalogError(null);
-    fetchDatasetCatalog()
-      .then((list) => {
-        if (cancelled) return;
-        setDatasets(list);
-        setDatasetId((current) =>
-          list.some((item) => item.id === current)
-            ? current
-            : (list.find((item) => item.default)?.id ?? list[0]?.id ?? current),
-        );
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setCatalogError(error instanceof Error ? error.message : String(error));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [catalogAttempt]);
-
   // One worker for the whole session; every analysis and resample stays off
-  // the main thread.
+  // the main thread. Tick-driven snapshots arrive via onLiveSnapshot.
   useEffect(() => {
     const client = new MarketWorkerClient();
+    client.onLiveSnapshot = (next) => {
+      setSnapshot(next);
+      setLiveSeq((seq) => seq + 1);
+    };
     clientRef.current = client;
     return () => {
       client.dispose();
@@ -274,104 +251,183 @@ export default function App() {
     };
   }, []);
 
-  // Analysis request for the current source / timeframe / parameters.
+  // Initial live load: the server answers 503 until the Deriv feed has
+  // seeded its history, so retry briefly instead of failing the page.
   useEffect(() => {
     const client = clientRef.current;
-    if (!client || !sourceMeta) return;
-    const requestId = ++requestSeqRef.current;
+    if (!client) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    let attempts = 0;
+    setLoading(true);
+    setLiveError(null);
+    setPhase('fetch');
+
+    const tryLoad = () => {
+      if (cancelled) return;
+      const requestId = ++loadSeqRef.current;
+      client
+        .loadLive(
+          { timeframe: timeframeRef.current, options: optionsRef.current },
+          (nextPhase) => {
+            if (requestId === loadSeqRef.current && !cancelled) setPhase(nextPhase);
+          },
+        )
+        .then((next) => {
+          if (cancelled || requestId !== loadSeqRef.current) return;
+          setSnapshot(next);
+          setLiveReady(true);
+          setLoading(false);
+          setPhase(null);
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          const message = error instanceof Error ? error.message : String(error);
+          if (message.includes('not ready') && attempts < LOAD_RETRY_LIMIT) {
+            attempts += 1;
+            timer = window.setTimeout(tryLoad, LOAD_RETRY_MS);
+            return;
+          }
+          setLiveError(message);
+          setLoading(false);
+          setPhase(null);
+        });
+    };
+
+    tryLoad();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [reloadAttempt]);
+
+  // Timeframe / parameter changes re-run the engine over the loaded series.
+  useEffect(() => {
+    if (!liveReady) return;
+    const client = clientRef.current;
+    if (!client) return;
+    const requestId = ++analyzeSeqRef.current;
     setLoading(true);
     setAnalysisError(null);
     setPhase(null);
 
     client
       .analyze(
-        {
-          datasetId,
-          timeframe,
-          sourceSeconds: sourceMeta.timeframeSeconds,
-          options,
-        },
+        { timeframe, options },
         (nextPhase) => {
-          if (requestId === requestSeqRef.current) setPhase(nextPhase);
+          if (requestId === analyzeSeqRef.current) setPhase(nextPhase);
         },
       )
       .then((next) => {
-        if (requestId !== requestSeqRef.current) return;
-
-        // A new source or timeframe starts a fresh replay position near the
-        // end of history. Parameter-only recomputes keep the current cursor.
-        const key = `${next.datasetId}:${next.timeframe}`;
-        let nextCursor = clamp(cursorRef.current, 0, next.bars - 1);
-        if (cursorKeyRef.current !== key) {
-          cursorKeyRef.current = key;
-          nextCursor = Math.max(0, Math.floor(next.bars * 0.9));
-        }
-        setPlaying(false);
-        cursorRef.current = nextCursor;
-        previousCursorRef.current = nextCursor;
-        setCursor(nextCursor);
-
+        if (requestId !== analyzeSeqRef.current) return;
         setSnapshot(next);
         setLoading(false);
         setPhase(null);
       })
       .catch((error: unknown) => {
-        if (requestId !== requestSeqRef.current) return;
+        if (requestId !== analyzeSeqRef.current) return;
         setAnalysisError(error instanceof Error ? error.message : String(error));
         setLoading(false);
         setPhase(null);
       });
-  }, [datasetId, timeframe, options, sourceMeta, analysisAttempt]);
+  }, [timeframe, options, liveReady, analysisAttempt]);
 
-  // Replay clock: speeds are candles per second, batched by animation frame.
-  // At 100x, paint at 20 Hz instead of every frame; each batch reveals several
-  // candles, which keeps the chart and rail work per second bounded.
-  useEffect(() => {
-    if (!replayActive || !playing || !snapshot) return;
+  // Push one live bar into the worker. Forming-bar ticks are throttled to
+  // one flush per interval; a closed candle goes through immediately.
+  const flushLiveBar = useCallback(() => {
+    const client = clientRef.current;
+    const bar = pendingBarRef.current;
+    pendingBarRef.current = null;
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (client && bar) client.postLiveBar(bar);
+  }, []);
 
-    let frame = 0;
-    let last = performance.now();
-    let lastCommit = last;
-    let carry = 0;
-    const commitIntervalMs = speed >= 100 ? 100 : 0;
-
-    const tick = (now: number) => {
-      const elapsed = clamp(now - last, 0, 1000);
-      last = now;
-      carry += (elapsed * speed) / 1000;
-      const steps = Math.floor(carry);
-      const ready = commitIntervalMs === 0 || now - lastCommit >= commitIntervalMs;
-
-      if (steps > 0 && ready) {
-        // Cap the batch so a delayed frame cannot trigger a full window
-        // rebuild on the chart. Leftover carry is consumed next frame.
-        const advance = Math.min(steps, 16);
-        carry -= advance;
-        lastCommit = now;
-        const current = cursorRef.current;
-        const next = Math.min(current + advance, snapshot.bars - 1);
-        if (next !== current) {
-          cursorRef.current = next;
-          setCursor(next);
-        }
-        if (next >= snapshot.bars - 1) {
-          setPlaying(false);
-          return;
-        }
+  const queueLiveBar = useCallback(
+    (bar: Candle, immediate: boolean) => {
+      pendingBarRef.current = bar;
+      if (immediate) {
+        flushLiveBar();
+        return;
       }
+      if (flushTimerRef.current === null) {
+        flushTimerRef.current = window.setTimeout(flushLiveBar, LIVE_BAR_FLUSH_MS);
+      }
+    },
+    [flushLiveBar],
+  );
 
-      frame = requestAnimationFrame(tick);
+  // Live stream: ticks and closed candles from the server, plus a status
+  // heartbeat. EventSource reconnects on its own; a reconnect re-fetches
+  // the snapshot so the series resyncs instead of trusting the gap.
+  useEffect(() => {
+    if (!liveReady) return;
+    const source = new EventSource('/api/live/stream');
+    let resyncOnOpen = false;
+
+    const parseBar = (event: MessageEvent): Candle | null => {
+      try {
+        return JSON.parse(event.data) as Candle;
+      } catch {
+        return null;
+      }
     };
 
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [replayActive, playing, speed, snapshot]);
+    source.addEventListener('tick', (event: MessageEvent) => {
+      const bar = parseBar(event);
+      if (bar) queueLiveBar(bar, false);
+    });
+    source.addEventListener('candle', (event: MessageEvent) => {
+      const bar = parseBar(event);
+      if (bar) queueLiveBar(bar, true);
+    });
+    source.addEventListener('status', (event: MessageEvent) => {
+      try {
+        const next = JSON.parse(event.data) as LiveStatus;
+        setLiveStatus({ ...next, streamOpen: true });
+      } catch {
+        // A malformed heartbeat is ignored; the next one follows shortly.
+      }
+    });
+    source.onerror = () => {
+      resyncOnOpen = true;
+      setLiveStatus((current) => (current ? { ...current, streamOpen: false } : current));
+    };
+    source.onopen = () => {
+      if (resyncOnOpen) {
+        resyncOnOpen = false;
+        setReloadAttempt((attempt) => attempt + 1);
+      }
+    };
+
+    return () => {
+      source.close();
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+    };
+  }, [liveReady, queueLiveBar]);
+
+  // Feed status poll: a safety net for the status line if the stream drops.
+  useEffect(() => {
+    if (!liveReady) return;
+    const timer = window.setInterval(() => {
+      fetchLiveStatus()
+        .then((next) => {
+          setLiveStatus((current) => ({ ...next, streamOpen: current?.streamOpen ?? false }));
+        })
+        .catch(() => {
+          // The stream heartbeat is the primary source; a failed poll is silent.
+        });
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [liveReady]);
 
   useEffect(() => {
-    if (
-      notificationsEnabled &&
-      permission !== 'granted'
-    ) {
+    if (notificationsEnabled && permission !== 'granted') {
       setNotificationsEnabled(false);
     }
   }, [notificationsEnabled, permission]);
@@ -417,129 +473,33 @@ export default function App() {
     [snapshot, chimeEnabled, notificationsEnabled, timeframe],
   );
 
-  // Fire alerts only for bars the replay clock actually advances through.
+  // Alerts fire only for signals on closed bars: a signal on the forming
+  // bar is provisional and can vanish if the MACD moves back. A view change
+  // resets the watermark without firing for history.
   useEffect(() => {
-    const previous = previousCursorRef.current;
-    if (!replayActive || !playing || !snapshot) {
-      previousCursorRef.current = cursor;
-      return;
-    }
-    if (cursor <= previous) {
-      previousCursorRef.current = cursor;
-      return;
-    }
-
-    const from = upperBoundSignalBar(snapshot.signals, previous);
-    const to = upperBoundSignalBar(snapshot.signals, cursor);
-    for (let index = from; index < to; index += 1) fireSignalAlert(index);
-    previousCursorRef.current = cursor;
-  }, [cursor, replayActive, playing, snapshot, fireSignalAlert]);
-
-  const handleTimeframeChange = useCallback(
-    (next: Timeframe) => {
-      if (next === timeframe) return;
-      const required = TIMEFRAME_SECONDS[next];
-      if (sourceMeta && sourceMeta.timeframeSeconds > required) {
-        const replacement = datasets.find((dataset) => dataset.timeframeSeconds <= required);
-        if (replacement) setDatasetId(replacement.id);
-      }
-      setTimeframe(next);
-    },
-    [timeframe, sourceMeta, datasets],
-  );
-
-  const handleDatasetChange = useCallback(
-    (nextId: string) => {
-      if (nextId === datasetId) return;
-      const meta = datasets.find((dataset) => dataset.id === nextId);
-      setDatasetId(nextId);
-      if (meta && TIMEFRAME_SECONDS[timeframe] < meta.timeframeSeconds) {
-        const base = TIMEFRAMES.find(
-          (item) => TIMEFRAME_SECONDS[item] === meta.timeframeSeconds,
-        );
-        setTimeframe(base ?? '5m');
-      }
-    },
-    [datasetId, datasets, timeframe],
-  );
-
-  const handleApplyOptions = useCallback(
-    (next: EngineOptions) => {
-      setOptions((current) => (optionsEqual(current, next) ? current : next));
-    },
-    [],
-  );
-
-  const toggleReplay = useCallback(() => {
     if (!snapshot) return;
-    setPlaying(false);
-    if (replayActive) {
-      setReplayActive(false);
+    const key = viewKey(snapshot.timeframe, snapshot.options);
+    const closedCount = upperBoundSignalBar(snapshot.signals, snapshot.bars - 2);
+    const previous = alertedRef.current;
+    if (previous.key !== key) {
+      alertedRef.current = { key, closedCount };
       return;
     }
-
-    let start = cursorRef.current;
-    if (start <= 0 || start >= snapshot.bars - 2) {
-      start = Math.floor(snapshot.bars * 0.9);
+    if (closedCount > previous.closedCount) {
+      for (let index = previous.closedCount; index < closedCount; index += 1) {
+        fireSignalAlert(index);
+      }
+      alertedRef.current = { key, closedCount };
     }
-    start = clamp(start, 0, snapshot.bars - 1);
-    cursorRef.current = start;
-    previousCursorRef.current = start;
-    setCursor(start);
-    setReplayActive(true);
-  }, [snapshot, replayActive]);
-
-  // Scrubbing seeks immediately: the old 50 ms debounce let the replay clock
-  // keep advancing the controlled slider under the user's finger, so a drag
-  // felt stuck. seekToBar pauses playback synchronously, so the thumb follows.
-  const seekToBar = useCallback(
-    (bar: number) => {
-      if (!snapshot) return;
-      setPlaying(false);
-      const next = clamp(Math.round(bar), 0, snapshot.bars - 1);
-      cursorRef.current = next;
-      previousCursorRef.current = next;
-      setCursor(next);
-    },
-    [snapshot],
-  );
-
-  const jumpToTime = useCallback(
-    (utcSeconds: number) => {
-      if (!snapshot) return;
-      seekToBar(findBarAtOrBefore(snapshot.time, utcSeconds));
-    },
-    [snapshot, seekToBar],
-  );
-
-  const stepForward = useCallback(() => {
-    if (!snapshot) return;
-    setPlaying(false);
-    const next = Math.min(cursorRef.current + 1, snapshot.bars - 1);
-    if (next === cursorRef.current) return;
-    cursorRef.current = next;
-    previousCursorRef.current = next;
-    setCursor(next);
-
-    const from = lowerBoundSignalBar(snapshot.signals, next);
-    const to = upperBoundSignalBar(snapshot.signals, next);
-    for (let index = from; index < to; index += 1) fireSignalAlert(index);
   }, [snapshot, fireSignalAlert]);
 
-  const togglePlay = useCallback(() => {
-    if (!snapshot || !replayActive) return;
-    if (playing) {
-      setPlaying(false);
-      return;
-    }
-    let start = cursorRef.current;
-    if (start >= snapshot.bars - 1) start = Math.floor(snapshot.bars * 0.9);
-    start = clamp(start, 0, snapshot.bars - 1);
-    cursorRef.current = start;
-    previousCursorRef.current = start;
-    setCursor(start);
-    setPlaying(true);
-  }, [snapshot, replayActive, playing]);
+  const handleTimeframeChange = useCallback((next: Timeframe) => {
+    setTimeframe(next);
+  }, []);
+
+  const handleApplyOptions = useCallback((next: EngineOptions) => {
+    setOptions((current) => (optionsEqual(current, next) ? current : next));
+  }, []);
 
   const toggleNotifications = useCallback(async () => {
     if (notificationsEnabled) {
@@ -559,67 +519,49 @@ export default function App() {
   const handleSelectSignal = useCallback(
     (barIndex: number) => {
       if (!snapshot) return;
-      if (replayActive) {
-        seekToBar(barIndex);
-        setFocusBar(barIndex);
-        setFocusToken((token) => token + 1);
-        return;
-      }
-      setPlaying(false);
       setFocusBar(barIndex);
       setFocusToken((token) => token + 1);
     },
-    [snapshot, replayActive, seekToBar],
+    [snapshot],
   );
 
-  const activeBar = snapshot
-    ? replayActive
-      ? clamp(cursor, 0, snapshot.bars - 1)
-      : snapshot.bars - 1
-    : 0;
+  const activeBar = snapshot ? snapshot.bars - 1 : 0;
   const activeTime = snapshot?.time[activeBar] ?? 0;
-  const revealedSignalCount = snapshot
-    ? replayActive
-      ? upperBoundSignalBar(snapshot.signals, activeBar)
-      : snapshot.signals.count
-    : 0;
+  const snapshotKey = snapshot ? viewKey(snapshot.timeframe, snapshot.options) : '';
 
   const chart = snapshot ? (
     <ChartWorkspace
       data={snapshot}
-      replayActive={replayActive}
-      replayPlaying={playing}
-      replayCursor={activeBar}
+      snapshotKey={snapshotKey}
+      liveSeq={liveSeq}
       focusToken={focusToken}
       focusBar={focusBar}
     />
-  ) : analysisError || catalogError ? (
+  ) : liveError || analysisError ? (
     <ErrorPane
-      title={analysisError ? 'Indicator engine error' : 'Market data unavailable'}
-      message={analysisError ?? catalogError ?? 'Unknown error'}
+      title={liveError ? 'Live feed unavailable' : 'Indicator engine error'}
+      message={liveError ?? analysisError ?? 'Unknown error'}
       onRetry={() => {
-        if (analysisError) setAnalysisAttempt((attempt) => attempt + 1);
-        else setCatalogAttempt((attempt) => attempt + 1);
+        if (liveError) {
+          setReloadAttempt((attempt) => attempt + 1);
+        } else {
+          setAnalysisAttempt((attempt) => attempt + 1);
+        }
       }}
     />
   ) : (
-    <LoadingPane label="Loading local market data and the provisional engine…" />
+    <LoadingPane label="Connecting to the live Deriv feed…" />
   );
 
   return (
     <div className="grid h-full grid-rows-[44px_minmax(0,1fr)_24px] bg-canvas">
       <TopBar
-        datasets={datasets}
-        datasetId={datasetId}
         timeframe={timeframe}
         options={options}
-        replayActive={replayActive}
-        replayDisabled={!snapshot}
+        liveStatus={liveStatus}
         loading={loading}
-        onDatasetChange={handleDatasetChange}
         onTimeframeChange={handleTimeframeChange}
         onApplyOptions={handleApplyOptions}
-        onToggleReplay={toggleReplay}
       />
 
       <div
@@ -681,27 +623,10 @@ export default function App() {
         </div>
 
         <aside className="flex min-h-0 flex-col bg-panel">
-          {snapshot && replayActive && (
-            <ReplayControls
-              playing={playing}
-              speed={speed}
-              cursor={activeBar}
-              cursorTime={activeTime}
-              bars={snapshot.bars}
-              onTogglePlay={togglePlay}
-              onStep={stepForward}
-              onSpeedChange={setSpeed}
-              onSeek={seekToBar}
-              onJump={jumpToTime}
-            />
-          )}
-
           {snapshot ? (
             <SignalFeed
               signals={snapshot.signals}
               timeframe={snapshot.timeframe}
-              replayActive={replayActive}
-              revealedCount={revealedSignalCount}
               asOfBar={activeBar}
               onSelectSignal={handleSelectSignal}
             />
@@ -712,11 +637,11 @@ export default function App() {
                 <span className="numeric text-micro text-faint">—</span>
               </div>
               <div className="mt-2 border-y border-hairline px-3 py-1.5">
-                <span className="section-label">Awaiting engine</span>
+                <span className="section-label">Awaiting live feed</span>
               </div>
               <div className="flex flex-1 items-center justify-center px-6 text-center">
                 <p className="text-label text-faint">
-                  Closed candles will be scanned for Provisional Point 1 events.
+                  Live candles will be scanned for Provisional Point 1 events as they arrive.
                 </p>
               </div>
             </div>
@@ -741,14 +666,7 @@ export default function App() {
         </aside>
       </div>
 
-      <StatusBar
-        snapshot={snapshot}
-        datasetLabel={sourceMeta?.label ?? null}
-        loading={loading}
-        phase={phase}
-        replayActive={replayActive}
-        replaySpeed={speed}
-      />
+      <StatusBar snapshot={snapshot} liveStatus={liveStatus} loading={loading} phase={phase} />
     </div>
   );
 }

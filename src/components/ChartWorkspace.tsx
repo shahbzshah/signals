@@ -51,9 +51,10 @@ const PAN_SHIFT = 100;
 
 interface ChartWorkspaceProps {
   data: AnalysisSnapshot;
-  replayActive: boolean;
-  replayPlaying: boolean;
-  replayCursor: number;
+  /** Changes only when the series identity changes (timeframe/options). */
+  snapshotKey: string;
+  /** Increments on every tick-driven snapshot: the chart updates in place. */
+  liveSeq: number;
   focusToken: number;
   focusBar: number | null;
 }
@@ -240,14 +241,7 @@ function buildMarkers(
   return markers;
 }
 
-export function ChartWorkspace({
-  data,
-  replayActive,
-  replayPlaying,
-  replayCursor,
-  focusToken,
-  focusBar,
-}: ChartWorkspaceProps) {
+export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBar }: ChartWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const bundleRef = useRef<SeriesBundle | null>(null);
@@ -255,30 +249,23 @@ export function ChartWorkspace({
   const windowRef = useRef({ start: 0, end: 0 });
   const macdStateRef = useRef<MacdState>({ time: null, green: null, macd: 0, valid: false });
   const nextSignalRef = useRef(0);
-  const lastCursorRef = useRef(-1);
   const followRef = useRef(true);
   const internalRef = useRef(false);
-  const replayRef = useRef(replayActive);
-  const cursorRef = useRef(replayCursor);
   const macdOverlayRef = useRef<HTMLDivElement>(null);
-  const playheadRef = useRef<HTMLDivElement>(null);
   const tradeLinesRef = useRef<IPriceLine[]>([]);
+  const lastAppliedRef = useRef<{ time: number; open: number; high: number; low: number; close: number; volume: number } | null>(null);
   const [hoveredBar, setHoveredBar] = useState<number | null>(null);
 
-  replayRef.current = replayActive;
-  cursorRef.current = replayCursor;
+  dataRef.current = data;
 
-  const activeBar = replayActive ? clamp(replayCursor, 0, data.bars - 1) : data.bars - 1;
+  const activeBar = data.bars - 1;
   const displayBar = clamp(hoveredBar ?? activeBar, 0, data.bars - 1);
 
-  // The bar outcomes are allowed to show up to: the playhead in replay,
-  // the last bar otherwise. Exit dots and trade status both gate on this.
+  // The bar outcomes are allowed to show up to the live edge.
   const getAsOfBar = useCallback(() => {
     const current = dataRef.current;
     if (!current) return 0;
-    return replayRef.current
-      ? clamp(cursorRef.current, 0, current.bars - 1)
-      : current.bars - 1;
+    return current.bars - 1;
   }, []);
 
   // Widen the price axis just enough to show a whole trade plan (SL..TP).
@@ -301,27 +288,6 @@ export function ChartWorkspace({
 
   const resumeAutoScale = useCallback(() => {
     chartRef.current?.priceScale('right', 0).setAutoScale(true);
-  }, []);
-
-  const updatePlayhead = useCallback(() => {
-    const chart = chartRef.current;
-    const playhead = playheadRef.current;
-    const current = dataRef.current;
-    if (!chart || !playhead || !current) return;
-
-    if (!replayRef.current) {
-      playhead.style.opacity = '0';
-      return;
-    }
-
-    const cursor = clamp(cursorRef.current, 0, current.bars - 1);
-    const x = chart.timeScale().timeToCoordinate(current.time[cursor] as UTCTimestamp);
-    if (x === null) {
-      playhead.style.opacity = '0';
-      return;
-    }
-    playhead.style.opacity = '1';
-    playhead.style.transform = `translateX(${Math.round(x)}px)`;
   }, []);
 
   const updateOverlayGeometry = useCallback(() => {
@@ -405,9 +371,8 @@ export function ChartWorkspace({
       }
 
       internalRef.current = false;
-      updatePlayhead();
     },
-    [updateMarkers, updatePlayhead],
+    [updateMarkers],
   );
 
   // Centre the chart on a bar and fit the price axis to a trade plan.
@@ -537,16 +502,15 @@ export function ChartWorkspace({
         updateArrows(windowRef.current.start, index + 1);
       }
 
-      // Keep the replay window bounded. One periodic rebuild every
-      // WINDOW_SIZE bars is cheaper than growing a 353k-point series.
+      // Keep the live window bounded. One periodic rebuild every
+      // WINDOW_SIZE bars is cheaper than growing a long-running series.
       if (index + 1 - windowRef.current.start > WINDOW_SIZE * 2) {
         const nextStart = Math.max(0, index + 1 - WINDOW_SIZE);
         applyWindow(nextStart, index + 1, { preserve: !followRef.current });
         if (followRef.current) followToEdge();
-        updatePlayhead();
       }
     },
-    [appendMacd, applyWindow, followToEdge, updateArrows, updatePlayhead],
+    [appendMacd, applyWindow, followToEdge, updateArrows],
   );
 
   // Create the chart once.
@@ -749,20 +713,13 @@ export function ChartWorkspace({
       // The operator panned or zoomed by hand: a manual price fit from an
       // inspected trade must not pin the axis afterwards.
       resumeAutoScale();
-      updatePlayhead();
       const current = dataRef.current;
       if (!current) return;
       const { start, end } = windowRef.current;
       const length = end - start;
       if (length <= 0) return;
 
-      if (replayRef.current) {
-        followRef.current = range.to >= length - 10;
-        if (range.from < PAN_MARGIN && start > 0) {
-          applyWindow(Math.max(0, start - PAN_SHIFT), end, { preserve: true });
-        }
-        return;
-      }
+      followRef.current = range.to >= length - 10;
 
       if (range.from < PAN_MARGIN && start > 0) {
         const nextStart = Math.max(0, start - PAN_SHIFT);
@@ -798,7 +755,6 @@ export function ChartWorkspace({
     updateOverlayGeometry();
     const observer = new ResizeObserver(() => {
       updateOverlayGeometry();
-      updatePlayhead();
     });
     observer.observe(container);
 
@@ -811,84 +767,109 @@ export function ChartWorkspace({
       chartRef.current = null;
       chart.remove();
     };
-  }, [applyWindow, updateOverlayGeometry, updatePlayhead, resumeAutoScale]);
+  }, [applyWindow, updateOverlayGeometry, resumeAutoScale]);
 
-  // Rebuild the visible window when the dataset/timeframe/analysis changes.
+  // Rebuild the visible window when the series identity changes
+  // (timeframe/options). Live ticks do not rebuild: they update in place
+  // through the effect below, so a pan or zoom survives new candles.
   useEffect(() => {
-    dataRef.current = data;
+    const current = dataRef.current;
+    if (!current) return;
+    dataRef.current = current;
     resumeAutoScale();
     setHoveredBar(null);
 
-    if (replayActive) {
-      const end = clamp(replayCursor + 1, 1, data.bars);
-      const start = Math.max(0, end - WINDOW_SIZE);
-      applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
-      lastCursorRef.current = replayCursor;
-      followRef.current = true;
-    } else {
-      const end = data.bars;
-      const start = Math.max(0, end - WINDOW_SIZE);
-      applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
-      lastCursorRef.current = -1;
-      followRef.current = true;
-    }
-    // replayCursor is intentionally read at rebuild time; cursor changes are
-    // handled incrementally by the effect below.
+    const end = current.bars;
+    const start = Math.max(0, end - WINDOW_SIZE);
+    applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
+    followRef.current = true;
+    const last = end - 1;
+    lastAppliedRef.current =
+      last >= 0
+        ? {
+            time: current.time[last] ?? 0,
+            open: current.open[last] ?? 0,
+            high: current.high[last] ?? 0,
+            low: current.low[last] ?? 0,
+            close: current.close[last] ?? 0,
+            volume: current.volume[last] ?? 0,
+          }
+        : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, replayActive, applyWindow, resumeAutoScale]);
+  }, [snapshotKey, applyWindow, resumeAutoScale]);
 
-  // Follow the replay cursor: append one bar at a time, or rebuild after a seek.
+  // Incremental live update: a new bar appends, a tick on the forming bar
+  // updates it in place. Nothing here rebuilds the window.
   useEffect(() => {
-    if (!replayActive) return;
+    if (liveSeq === 0) return;
+    const bundle = bundleRef.current;
     const current = dataRef.current;
-    if (!current) return;
-    // While playing, price follows the market again: a manual fit from an
-    // inspected trade must not pin the axis while new bars arrive.
-    if (replayPlaying) resumeAutoScale();
-    const target = clamp(replayCursor, 0, current.bars - 1);
-    const previous = lastCursorRef.current;
-    if (previous < 0) return;
-    if (target === previous) return;
+    if (!bundle || !current || current.bars === 0) return;
 
-    performance.mark('diag:cursor:start');
-    if (target === previous + 1) {
-      appendBar(target);
-    } else if (target > previous + 1 && target - previous <= 24) {
-      for (let index = previous + 1; index <= target; index += 1) appendBar(index);
-    } else {
-      const end = target + 1;
-      const start = Math.max(0, end - WINDOW_SIZE);
-      applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
-      followRef.current = true;
+    const last = current.bars - 1;
+    const bar = {
+      time: current.time[last] ?? 0,
+      open: current.open[last] ?? 0,
+      high: current.high[last] ?? 0,
+      low: current.low[last] ?? 0,
+      close: current.close[last] ?? 0,
+      volume: current.volume[last] ?? 0,
+    };
+    const previous = lastAppliedRef.current;
+    if (
+      previous &&
+      previous.time === bar.time &&
+      previous.open === bar.open &&
+      previous.high === bar.high &&
+      previous.low === bar.low &&
+      previous.close === bar.close &&
+      previous.volume === bar.volume
+    ) {
+      return;
     }
-    if (followRef.current) followToEdge();
-    lastCursorRef.current = target;
-    updatePlayhead();
-    performance.mark('diag:cursor:end');
-    performance.measure('diag:cursor', 'diag:cursor:start', 'diag:cursor:end');
-  }, [replayCursor, replayActive, replayPlaying, appendBar, applyWindow, followToEdge, updatePlayhead, resumeAutoScale]);
 
-  useEffect(() => {
-    if (!replayActive) return;
-    updatePlayhead();
-  }, [replayActive, replayCursor, updatePlayhead]);
-
-  // Replaying only appends arrows. Extreme dots are refreshed once the
-  // operator pauses or steps, which keeps the hot loop allocation-light.
-  useEffect(() => {
-    if (!replayActive || replayPlaying) return;
-    updateMarkers(windowRef.current.start, windowRef.current.end);
-  }, [replayActive, replayPlaying, replayCursor, updateMarkers]);
+    if (!previous || bar.time > previous.time) {
+      // A new minute opened: append it (window bookkeeping included) and
+      // follow the live edge when the operator has not panned away. While
+      // following, the price axis tracks the market again: a manual fit
+      // from an inspected trade must not pin it while new bars arrive.
+      if (previous && bar.time > previous.time) {
+        appendBar(last);
+        if (followRef.current) {
+          resumeAutoScale();
+          followToEdge();
+        }
+      }
+    } else if (bar.time === previous.time) {
+      // Same forming bar, new tick: repaint it and refresh markers, since
+      // a signal can appear or vanish on the forming bar.
+      const time = bar.time as UTCTimestamp;
+      bundle.candles.update({
+        time,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+      });
+      bundle.volume.update({
+        time,
+        value: bar.volume,
+        color: bar.close >= bar.open ? BULL_VOLUME : BEAR_VOLUME,
+      });
+      appendMacd(last);
+      updateMarkers(windowRef.current.start, windowRef.current.end);
+    }
+    lastAppliedRef.current = bar;
+  }, [liveSeq, appendBar, appendMacd, followToEdge, resumeAutoScale, updateMarkers]);
 
   // Rail click / jump-to-signal focus: pan to the entry bar and fit the
-  // price axis so the whole plan (SL..TP) is visible. Works in replay too —
-  // picking a row seeks the cursor there, so the trade is at the playhead.
-  // `data` is intentionally not a dep: a timeframe switch clears the fit
-  // (rebuild effect) and the lines (trade-lines effect); refocusing the
-  // old bar index in a new series would centre on the wrong candle.
+  // price axis so the whole plan (SL..TP) is visible. `data` is read from
+  // the ref: live ticks must not re-centre the chart on the focused trade.
   useEffect(() => {
     if (!focusToken || focusBar === null) return;
-    const signals = data.signals;
+    const current = dataRef.current;
+    if (!current) return;
+    const signals = current.signals;
     const index = lowerBoundSignalBar(signals, focusBar);
     if (index >= signals.count || (signals.barIndex[index] ?? -1) !== focusBar) return;
     const stopLoss = signals.stopLoss[index] ?? 0;
@@ -902,14 +883,16 @@ export function ChartWorkspace({
   // and stop as dashed horizontal lines with labelled prices. The lines live
   // on the candle series, so they survive window rebuilds until another
   // signal is picked (or the analysis changes and the bar no longer exists).
+  // The plan prices are fixed at signal time, so live ticks do not redraw.
   useEffect(() => {
     const bundle = bundleRef.current;
-    if (!bundle) return;
+    const current = dataRef.current;
+    if (!bundle || !current) return;
     for (const line of tradeLinesRef.current) bundle.candles.removePriceLine(line);
     tradeLinesRef.current = [];
     if (focusBar === null) return;
 
-    const signals = data.signals;
+    const signals = current.signals;
     const index = lowerBoundSignalBar(signals, focusBar);
     if (index >= signals.count || (signals.barIndex[index] ?? -1) !== focusBar) return;
     const price = signals.price[index] ?? 0;
@@ -939,7 +922,7 @@ export function ChartWorkspace({
         ...dashed,
       }),
     ];
-  }, [data, focusBar]);
+  }, [snapshotKey, focusBar]);
 
   const open = data.open[displayBar] ?? 0;
   const high = data.high[displayBar] ?? 0;
@@ -1061,18 +1044,6 @@ export function ChartWorkspace({
             </span>
           </span>
         </div>
-      </div>
-
-      <div
-        ref={playheadRef}
-        className="pointer-events-none absolute inset-y-0 left-0 z-20 w-px opacity-0"
-        aria-hidden="true"
-      >
-        <div className="absolute inset-y-0 left-0 w-px" style={{ backgroundColor: GOLD }} />
-        <div
-          className="absolute left-0 top-0 h-1.5 w-1.5 -translate-x-1/2"
-          style={{ backgroundColor: GOLD }}
-        />
       </div>
     </div>
   );

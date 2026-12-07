@@ -1,8 +1,8 @@
-# Product Requirements Document: XAU/USD Provisional Point 1 Signal & Replay Web App
+# Product Requirements Document: XAU/USD Provisional Point 1 Live Signal Web App
 
 ## 1. Product Vision & Scope
 
-Build a fast, institutional-grade **web application** for **Gold (XAU/USD)** technical analysis, automated **Provisional Point 1 MACD** signal detection, and historical **market replay**—with zero dependency on TradingView subscriptions or external messaging bots.
+Build a fast, institutional-grade **web application** for **Gold (XAU/USD)** technical analysis and automated **Provisional Point 1 MACD** signal detection on the live market—with zero dependency on TradingView subscriptions or external messaging bots. (Replay was removed 2026-12-07; the app is live-only. Layout/component sections below still name the old replay parts; the live data section §3 is authoritative.)
 
 ### Explicit Non-Goals
 - **No Telegram Bot:** Do not implement Telegram Bot API integrations, webhook/polling daemons, or chat-command interfaces. All signals, alerts, and inspections live natively inside the web application (with optional browser notifications and audio chimes).
@@ -44,43 +44,32 @@ The AI coding agent must implement the exact **Provisional Point 1** state machi
 
 ---
 
-## 3. Test Datasets & How the AI Coding Agent Must Use Them
+## 3. Live Data — Deriv Feed (since 2026-12-07; replay removed)
 
-Two real 1-year XAU/USD OHLCV JSON datasets are provided for development, testing, and replay:
+The app is **live-only**. There is no replay mode and no historical
+dataset served to the client. The server (`server/liveFeed.mjs`) keeps one
+connection to Deriv's free public WebSocket API (no key, no account),
+symbol `frxXAUUSD`, app_id `1089`, with failover across Deriv's public
+gateways. It backfills the last 5,000 1m candles via `ticks_history`,
+subscribes to live ticks, aggregates them into the forming 1m candle
+(volume = tick count), and serves:
 
-| File | Size | Candles | Date Range (UTC) | Price Range (`low`–`high`) | Volume Range |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `gold-1m-1y.json` | 38.33 MB | 353,004 | `2025-11-02 23:00:00` (`1762124400`) to `2026-10-30 20:59:00` (`1793393940`) | `3869.984` – `5596.805` | `0.00009` – `2.08425` |
-| `gold-5m-1y.json` | 7.93 MB | 70,615 | `2025-11-02 23:00:00` (`1762124400`) to `2026-10-30 20:55:00` (`1793393700`) | `3869.984` – `5596.805` | `0.00009` – `3.14755` |
+- `GET /api/live/snapshot` — the current 1m series as XAU1 binary
+  (503 until the feed seeds); `GET /api/live/status` — connection state.
+- `GET /api/live/stream` — server-sent events: `tick` (forming bar),
+  `candle` (just-closed bar), `status` (heartbeat every 10 s).
 
-### 3.1 Exact JSON Schema
-Each file is a chronological JSON array of candlestick objects:
-```json
-{
-  "epoch": 1762124400,
-  "open": 3983.498,
-  "high": 3990.348,
-  "low": 3978.025,
-  "close": 3984.048,
-  "volume": 0.05034
-}
-```
-- `epoch`: Unix timestamp in **seconds** (UTC). Convert to milliseconds (`epoch * 1000`) only where JS `Date` requires it; `lightweight-charts` accepts Unix seconds natively.
-- **Market Gaps:** Both files contain real daily rollover breaks (~1 hour) and weekend market closures. The chart time scale must render candles sequentially without drawing flat filler bars or broken X-axes.
+The client loads the snapshot once, then updates the worker incrementally
+per bar; the chart updates the forming candle in place and appends new
+bars at the live edge. Timeframes (`1m`–`1D`) resample the live 1m series
+in the worker. Alerts fire only for signals on closed bars — a signal on
+the forming bar is provisional and can vanish.
 
-### 3.2 Four-Phase Agent Usage Plan
-1. **Default Local Seed & Backend/Worker Ingestion:**
-   - Do **not** `import` the 38.33 MB `gold-1m-1y.json` directly into the main Vite/Next.js client bundle.
-   - Serve/stream slices from a lightweight local API (FastAPI or Node/Express) or load into a dedicated **Web Worker** / IndexedDB cache on demand, defaulting initial chart mount to `gold-5m-1y.json` (7.93 MB, 70,615 bars) or the most recent window of `gold-1m-1y.json` for sub-second first paint.
-2. **Multi-Timeframe Resampling & Parity Validation:**
-   - Resample `gold-1m-1y.json` into `5m`, `15m`, `1h`, `4h`, and `1D` OHLCV buckets (`open` = first, `high` = max, `low` = min, `close` = last, `volume` = sum, aligned to UTC bucket boundaries).
-   - Use `gold-5m-1y.json` as the **ground-truth test fixture** to assert that the `1m -> 5m` resampling function produces matching OHLCV candles.
-3. **Deterministic Market Replay & Live Signal Simulation:**
-   - Feed candles one-by-one from a user-selected start timestamp in `gold-1m-1y.json` or `gold-5m-1y.json` to simulate live market ticks without needing a paid broker/TradingView feed.
-   - Verify that Provisional Point 1 markers appear only on closed-candle confirmation, update the live Signal Feed, and trigger browser/audio alerts.
-4. **Automated Performance & Indicator Regression Tests:**
-   - Benchmark the indicator engine against all `353,004` 1m candles in CI/unit tests (target: `< 150 ms` full pass in Web Worker or Python/Rust backend).
-   - Snapshot signal timestamps on `gold-5m-1y.json` so UI refactors never alter signal math.
+The old 1-year JSON datasets (`gold-1m-1y.json`, `gold-5m-1y.json`) are
+no longer in the repo or served. They remain on the dev machine as
+gitignored test fixtures only: the parity, resample, and perf unit tests
+still load them to check the engine against the Python reference. A fresh
+clone cannot run those three test files without them.
 
 ---
 

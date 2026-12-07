@@ -1,10 +1,12 @@
 import {
   TIMEFRAME_SECONDS,
   type AnalysisResult,
+  type Candle,
   type CandleSeries,
   type EngineOptions,
 } from '../engine/types';
 import { analyzeSeries } from '../engine/provisional';
+import { applyLiveBar, candlesToSeries } from '../engine/liveSeries';
 import { resampleSeries } from '../engine/resample';
 import type {
   AnalysisPhase,
@@ -18,26 +20,14 @@ const scope = self as unknown as DedicatedWorkerGlobalScope;
 
 const HEADER_BYTES = 16;
 const FIELD_COUNT = 6;
-const ANALYSIS_CACHE_LIMIT = 6;
 
-interface DatasetEntry {
-  series: CandleSeries;
+interface View {
+  timeframe: keyof typeof TIMEFRAME_SECONDS;
+  options: EngineOptions;
 }
 
-interface AnalysisEntry {
-  series: CandleSeries;
-  analysis: AnalysisResult;
-  compute: {
-    fetch: number;
-    resample: number;
-    macd: number;
-    state: number;
-  };
-}
-
-const datasets = new Map<string, DatasetEntry>();
-const resampled = new Map<string, { series: CandleSeries; elapsedMs: number }>();
-const analyses = new Map<string, AnalysisEntry>();
+let liveCandles: Candle[] | null = null;
+let currentView: View | null = null;
 
 function post(response: WorkerResponse, transfer?: Transferable[]) {
   scope.postMessage(response, transfer ?? []);
@@ -79,99 +69,19 @@ function parseBinary(buffer: ArrayBuffer): CandleSeries {
   };
 }
 
-async function getDataset(
-  datasetId: string,
-  requestId: number,
-): Promise<{ entry: DatasetEntry; fetchMs: number }> {
-  const cached = datasets.get(datasetId);
-  if (cached) return { entry: cached, fetchMs: 0 };
-
-  progress(requestId, 'fetch');
-  const startedAt = performance.now();
-  const response = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/binary`, {
-    cache: 'force-cache',
-  });
-  if (!response.ok) {
-    throw new Error(`Dataset ${datasetId} failed to load (${response.status})`);
+function seriesToCandles(series: CandleSeries): Candle[] {
+  const candles: Candle[] = [];
+  for (let index = 0; index < series.length; index += 1) {
+    candles.push({
+      time: series.time[index] ?? 0,
+      open: series.open[index] ?? 0,
+      high: series.high[index] ?? 0,
+      low: series.low[index] ?? 0,
+      close: series.close[index] ?? 0,
+      volume: series.volume[index] ?? 0,
+    });
   }
-  const buffer = await response.arrayBuffer();
-  const entry: DatasetEntry = { series: parseBinary(buffer) };
-  datasets.set(datasetId, entry);
-  return { entry, fetchMs: performance.now() - startedAt };
-}
-
-function getSeries(
-  datasetId: string,
-  sourceSeconds: number,
-  bucketSeconds: number,
-  requestId: number,
-): { series: CandleSeries; resampleMs: number } {
-  const dataset = datasets.get(datasetId);
-  if (!dataset) throw new Error(`Dataset ${datasetId} is not loaded`);
-
-  if (bucketSeconds === sourceSeconds) {
-    return { series: dataset.series, resampleMs: 0 };
-  }
-
-  const key = `${datasetId}:${bucketSeconds}`;
-  const cached = resampled.get(key);
-  if (cached) return { series: cached.series, resampleMs: 0 };
-
-  progress(requestId, 'resample');
-  const startedAt = performance.now();
-  const series = resampleSeries(dataset.series, bucketSeconds);
-  const elapsedMs = performance.now() - startedAt;
-  resampled.set(key, { series, elapsedMs });
-  return { series, resampleMs: elapsedMs };
-}
-
-function optionsSignature(options: EngineOptions): string {
-  return [
-    options.fastLength,
-    options.slowLength,
-    options.signalLength,
-    options.zeroBreakConfirmBars,
-    options.firstPerZoneOnly ? 1 : 0,
-  ].join('/');
-}
-
-function getAnalysis(
-  datasetId: string,
-  timeframe: keyof typeof TIMEFRAME_SECONDS,
-  series: CandleSeries,
-  options: EngineOptions,
-  requestId: number,
-  compute: { fetch: number; resample: number },
-): AnalysisEntry {
-  const key = `${datasetId}:${timeframe}:${optionsSignature(options)}`;
-  const cached = analyses.get(key);
-  if (cached) {
-    // Refresh LRU position without re-running the engine.
-    analyses.delete(key);
-    analyses.set(key, cached);
-    return { ...cached, compute: { ...cached.compute, fetch: compute.fetch } };
-  }
-
-  progress(requestId, 'analyze');
-  const analysis = analyzeSeries(series, timeframe, options);
-  const entry: AnalysisEntry = {
-    series,
-    analysis,
-    compute: {
-      fetch: compute.fetch,
-      resample: compute.resample,
-      macd: analysis.timingMs.macd,
-      state: analysis.timingMs.state,
-    },
-  };
-
-  analyses.set(key, entry);
-  while (analyses.size > ANALYSIS_CACHE_LIMIT) {
-    const oldest = analyses.keys().next().value;
-    if (oldest === undefined) break;
-    analyses.delete(oldest);
-  }
-  return entry;
+  return candles;
 }
 
 function buildSignalTable(analysis: AnalysisResult): SignalTable {
@@ -220,21 +130,20 @@ function buildSignalTable(analysis: AnalysisResult): SignalTable {
 }
 
 function buildSnapshot(
-  datasetId: string,
   timeframe: keyof typeof TIMEFRAME_SECONDS,
   series: CandleSeries,
-  entry: AnalysisEntry,
+  analysis: AnalysisResult,
+  compute: { fetch: number; resample: number },
 ): AnalysisSnapshot {
   const startedAt = performance.now();
-  const { analysis } = entry;
   const signals = buildSignalTable(analysis);
 
   const snapshot: AnalysisSnapshot = {
-    datasetId,
+    source: 'live',
     timeframe,
     options: analysis.options,
     bars: analysis.bars,
-    sourceBars: datasets.get(datasetId)?.series.length ?? series.length,
+    sourceBars: liveCandles?.length ?? series.length,
     time: series.time.slice(),
     open: series.open.slice(),
     high: series.high.slice(),
@@ -252,11 +161,11 @@ function buildSnapshot(
     },
     signals,
     timing: {
-      fetch: entry.compute.fetch,
-      resample: entry.compute.resample,
-      macd: entry.compute.macd,
-      state: entry.compute.state,
-      total: entry.compute.macd + entry.compute.state,
+      fetch: compute.fetch,
+      resample: compute.resample,
+      macd: analysis.timingMs.macd,
+      state: analysis.timingMs.state,
+      total: analysis.timingMs.macd + analysis.timingMs.state,
     },
   };
 
@@ -299,29 +208,85 @@ function transferables(snapshot: AnalysisSnapshot): Transferable[] {
   return list;
 }
 
-async function handleAnalyze(request: WorkerRequest) {
-  const { requestId, datasetId, timeframe, sourceSeconds, options } = request;
-  const bucketSeconds = TIMEFRAME_SECONDS[timeframe];
+/**
+ * Re-run the engine over the current live series for the requested view.
+ * The live series grows every minute, so nothing is cached: a full pass
+ * over ~5k bars is a few milliseconds.
+ */
+function analyzeCurrent(
+  view: View,
+  requestId: number,
+  compute: { fetch: number },
+): AnalysisSnapshot {
+  if (!liveCandles || liveCandles.length === 0) {
+    throw new Error('Live series is not loaded');
+  }
+  const bucketSeconds = TIMEFRAME_SECONDS[view.timeframe];
+  const base = candlesToSeries(liveCandles);
 
-  const { entry: dataset, fetchMs } = await getDataset(datasetId, requestId);
-  if (dataset.series.length === 0) throw new Error(`Dataset ${datasetId} is empty`);
+  progress(requestId, 'resample');
+  const resampleStartedAt = performance.now();
+  const series = bucketSeconds === 60 ? base : resampleSeries(base, bucketSeconds);
+  const resampleMs = performance.now() - resampleStartedAt;
 
-  const { series, resampleMs } = getSeries(datasetId, sourceSeconds, bucketSeconds, requestId);
-  const analysisEntry = getAnalysis(datasetId, timeframe, series, options, requestId, {
-    fetch: fetchMs,
-    resample: resampleMs,
-  });
+  progress(requestId, 'analyze');
+  const analysis = analyzeSeries(series, view.timeframe, view.options);
 
   progress(requestId, 'snapshot');
-  const snapshot = buildSnapshot(datasetId, timeframe, series, analysisEntry);
+  return buildSnapshot(view.timeframe, series, analysis, {
+    fetch: compute.fetch,
+    resample: resampleMs,
+  });
+}
+
+async function handleLoad(request: Extract<WorkerRequest, { type: 'load' }>) {
+  const { requestId, timeframe, options } = request;
+  currentView = { timeframe, options };
+
+  progress(requestId, 'fetch');
+  const startedAt = performance.now();
+  const response = await fetch('/api/live/snapshot', { cache: 'no-store' });
+  if (response.status === 503) {
+    throw new Error('Live feed not ready yet (503)');
+  }
+  if (!response.ok) {
+    throw new Error(`Live snapshot failed to load (${response.status})`);
+  }
+  const buffer = await response.arrayBuffer();
+  const fetchMs = performance.now() - startedAt;
+  liveCandles = seriesToCandles(parseBinary(buffer));
+  if (liveCandles.length === 0) throw new Error('Live snapshot is empty');
+
+  const snapshot = analyzeCurrent(currentView, requestId, { fetch: fetchMs });
   post({ type: 'analysis', requestId, snapshot }, transferables(snapshot));
+}
+
+function handleAnalyze(request: Extract<WorkerRequest, { type: 'analyze' }>) {
+  const { requestId, timeframe, options } = request;
+  currentView = { timeframe, options };
+  const snapshot = analyzeCurrent(currentView, requestId, { fetch: 0 });
+  post({ type: 'analysis', requestId, snapshot }, transferables(snapshot));
+}
+
+function handleLiveBar(request: Extract<WorkerRequest, { type: 'liveBar' }>) {
+  if (!liveCandles || !currentView) return;
+  const applied = applyLiveBar(liveCandles, request.bar);
+  if (applied === 'ignored') return;
+  const snapshot = analyzeCurrent(currentView, request.requestId, { fetch: 0 });
+  post({ type: 'live', snapshot }, transferables(snapshot));
 }
 
 scope.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   const request = event.data;
-  if (!request || request.type !== 'analyze') return;
+  if (!request) return;
 
-  handleAnalyze(request).catch((error: unknown) => {
+  const run = async () => {
+    if (request.type === 'load') await handleLoad(request);
+    else if (request.type === 'analyze') handleAnalyze(request);
+    else if (request.type === 'liveBar') handleLiveBar(request);
+  };
+
+  run().catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     post({ type: 'error', requestId: request.requestId, message });
   });

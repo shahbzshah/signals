@@ -1,17 +1,18 @@
-import type { EngineOptions, Timeframe, ZoneSeries } from '../engine/types';
+import type { Candle, EngineOptions, Timeframe, ZoneSeries } from '../engine/types';
 
-export interface DatasetMeta {
-  id: string;
-  label: string;
-  bars: number;
-  timeframeSeconds: number;
-  first: number;
-  last: number;
-  priceLow: number;
-  priceHigh: number;
-  bytes: number;
-  default: boolean;
+export interface LiveStatus {
+  connected: boolean;
+  symbol: string;
+  candles: number;
+  lastTick: number | null;
+  lastTickAgeMs: number | null;
+  serverTime: number;
+  endpoint: string | null;
+  connectAttempts: number;
 }
+
+/** LiveStatus plus the browser's view of the SSE stream itself. */
+export type LiveStatusWithStream = LiveStatus & { streamOpen: boolean };
 
 /**
  * Signals stored column-wise so the main thread never builds thousands of
@@ -37,7 +38,7 @@ export interface SignalTable {
   risk: Float64Array;
   /** First bar after the signal where TP or SL was touched, or -1. */
   resolveBar: Int32Array;
-  /** 1 = WIN, -1 = LOSS, 0 = OPEN (or not yet resolved at the playhead). */
+  /** 1 = WIN, -1 = LOSS, 0 = OPEN (or not yet resolved at the live edge). */
   outcome: Int8Array;
 }
 
@@ -50,7 +51,8 @@ export interface AnalysisTiming {
 }
 
 export interface AnalysisSnapshot {
-  datasetId: string;
+  /** Always 'live': the only source is the Deriv feed now. */
+  source: string;
   timeframe: Timeframe;
   options: EngineOptions;
   bars: number;
@@ -70,18 +72,15 @@ export interface AnalysisSnapshot {
 
 export type AnalysisPhase = 'fetch' | 'resample' | 'analyze' | 'snapshot';
 
-export type WorkerRequest = {
-  type: 'analyze';
-  requestId: number;
-  datasetId: string;
-  timeframe: Timeframe;
-  sourceSeconds: number;
-  options: EngineOptions;
-};
+export type WorkerRequest =
+  | { type: 'load'; requestId: number; timeframe: Timeframe; options: EngineOptions }
+  | { type: 'analyze'; requestId: number; timeframe: Timeframe; options: EngineOptions }
+  | { type: 'liveBar'; requestId: number; bar: Candle };
 
 export type WorkerResponse =
   | { type: 'progress'; requestId: number; phase: AnalysisPhase }
   | { type: 'analysis'; requestId: number; snapshot: AnalysisSnapshot }
+  | { type: 'live'; snapshot: AnalysisSnapshot }
   | { type: 'error'; requestId: number; message: string };
 
 /** Lower bound: first signal index whose barIndex is >= target. */

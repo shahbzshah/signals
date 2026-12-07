@@ -1,16 +1,14 @@
-import type { EngineOptions, Timeframe } from '../engine/types';
+import type { Candle, EngineOptions, Timeframe } from '../engine/types';
 import type {
   AnalysisPhase,
   AnalysisSnapshot,
-  DatasetMeta,
+  LiveStatus,
   WorkerRequest,
   WorkerResponse,
 } from './protocol';
 
-export interface AnalyzeParams {
-  datasetId: string;
+export interface ViewParams {
   timeframe: Timeframe;
-  sourceSeconds: number;
   options: EngineOptions;
 }
 
@@ -25,6 +23,8 @@ export class MarketWorkerClient {
   private readonly pending = new Map<number, PendingRequest>();
   private nextRequestId = 1;
   private disposed = false;
+  /** Called for every tick-driven snapshot the worker pushes. */
+  onLiveSnapshot: ((snapshot: AnalysisSnapshot) => void) | null = null;
 
   constructor() {
     this.worker = new Worker(new URL('../workers/market.worker.ts', import.meta.url), {
@@ -37,6 +37,11 @@ export class MarketWorkerClient {
 
   private handleMessage = (event: MessageEvent<WorkerResponse>) => {
     const response = event.data;
+    if (response.type === 'live') {
+      this.onLiveSnapshot?.(response.snapshot);
+      return;
+    }
+
     const pending = this.pending.get(response.requestId);
     if (!pending) return;
 
@@ -59,23 +64,43 @@ export class MarketWorkerClient {
     this.pending.clear();
   };
 
-  analyze(params: AnalyzeParams, onProgress?: (phase: AnalysisPhase) => void): Promise<AnalysisSnapshot> {
+  private request(
+    request: WorkerRequest,
+    onProgress?: (phase: AnalysisPhase) => void,
+  ): Promise<AnalysisSnapshot> {
     if (this.disposed) return Promise.reject(new Error('Market worker has been disposed'));
 
-    const requestId = this.nextRequestId++;
-    const request: WorkerRequest = {
-      type: 'analyze',
-      requestId,
-      datasetId: params.datasetId,
-      timeframe: params.timeframe,
-      sourceSeconds: params.sourceSeconds,
-      options: params.options,
-    };
-
     return new Promise<AnalysisSnapshot>((resolve, reject) => {
-      this.pending.set(requestId, { resolve, reject, onProgress });
+      this.pending.set(request.requestId, { resolve, reject, onProgress });
       this.worker.postMessage(request);
     });
+  }
+
+  /** Fetch the live snapshot from the server and analyze it for this view. */
+  loadLive(params: ViewParams, onProgress?: (phase: AnalysisPhase) => void): Promise<AnalysisSnapshot> {
+    return this.request(
+      { type: 'load', requestId: this.nextRequestId++, timeframe: params.timeframe, options: params.options },
+      onProgress,
+    );
+  }
+
+  /** Re-run the engine over the already-loaded live series. */
+  analyze(params: ViewParams, onProgress?: (phase: AnalysisPhase) => void): Promise<AnalysisSnapshot> {
+    return this.request(
+      { type: 'analyze', requestId: this.nextRequestId++, timeframe: params.timeframe, options: params.options },
+      onProgress,
+    );
+  }
+
+  /** Push one live bar (forming or closed) into the worker. Fire-and-forget:
+   * the re-analyzed snapshot arrives via onLiveSnapshot. */
+  postLiveBar(bar: Candle) {
+    if (this.disposed) return;
+    this.worker.postMessage({
+      type: 'liveBar',
+      requestId: this.nextRequestId++,
+      bar,
+    } satisfies WorkerRequest);
   }
 
   dispose() {
@@ -91,8 +116,8 @@ export class MarketWorkerClient {
   }
 }
 
-export async function fetchDatasetCatalog(): Promise<DatasetMeta[]> {
-  const response = await fetch('/api/datasets');
-  if (!response.ok) throw new Error(`Dataset catalog failed to load (${response.status})`);
-  return (await response.json()) as DatasetMeta[];
+export async function fetchLiveStatus(): Promise<LiveStatus> {
+  const response = await fetch('/api/live/status');
+  if (!response.ok) throw new Error(`Live status failed to load (${response.status})`);
+  return (await response.json()) as LiveStatus;
 }

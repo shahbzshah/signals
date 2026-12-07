@@ -1,10 +1,9 @@
 import { memo } from 'react';
-import type { AnalysisSnapshot } from '../data/protocol';
-import type { AnalysisPhase } from '../data/protocol';
+import type { AnalysisPhase, AnalysisSnapshot, LiveStatusWithStream } from '../data/protocol';
 import { formatInteger } from '../lib/format';
 
 const PHASE_LABEL: Record<AnalysisPhase, string> = {
-  fetch: 'fetching dataset',
+  fetch: 'fetching live snapshot',
   resample: 'resampling OHLCV',
   analyze: 'computing indicators',
   snapshot: 'packing window',
@@ -12,21 +11,30 @@ const PHASE_LABEL: Record<AnalysisPhase, string> = {
 
 interface StatusBarProps {
   snapshot: AnalysisSnapshot | null;
-  datasetLabel: string | null;
+  liveStatus: LiveStatusWithStream | null;
   loading: boolean;
   phase: AnalysisPhase | null;
-  replayActive: boolean;
-  replaySpeed: number;
 }
 
-function StatusBarImpl({
-  snapshot,
-  datasetLabel,
-  loading,
-  phase,
-  replayActive,
-  replaySpeed,
-}: StatusBarProps) {
+function formatTickAge(liveStatus: LiveStatusWithStream | null): string {
+  if (!liveStatus || liveStatus.lastTickAgeMs === null) return 'no ticks yet';
+  const seconds = Math.floor(liveStatus.lastTickAgeMs / 1000);
+  if (seconds < 5) return 'tick just now';
+  if (seconds < 60) return `last tick ${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `last tick ${minutes}m ago`;
+  return `last tick ${Math.floor(minutes / 60)}h ago`;
+}
+
+function StatusBarImpl({ snapshot, liveStatus, loading, phase }: StatusBarProps) {
+  const liveNow =
+    liveStatus !== null &&
+    liveStatus.connected &&
+    liveStatus.streamOpen &&
+    liveStatus.lastTickAgeMs !== null &&
+    liveStatus.lastTickAgeMs < 15000;
+  const feedKnown = liveStatus !== null && liveStatus.connected;
+
   return (
     <footer className="flex h-6 items-center gap-2 overflow-hidden border-t border-hairline bg-canvas px-3">
       <span className="numeric text-micro text-faint">UTC</span>
@@ -35,9 +43,7 @@ function StatusBarImpl({
       </span>
       {snapshot ? (
         <>
-          <span className="numeric text-micro text-muted">
-            {datasetLabel ? `${datasetLabel} source` : snapshot.datasetId}
-          </span>
+          <span className="numeric text-micro text-muted">Deriv live</span>
           <span className="text-faint" aria-hidden="true">
             ·
           </span>
@@ -59,7 +65,7 @@ function StatusBarImpl({
           </span>
         </>
       ) : (
-        <span className="numeric text-micro text-muted">loading local market data</span>
+        <span className="numeric text-micro text-muted">connecting to the live feed</span>
       )}
 
       {loading && (
@@ -73,8 +79,10 @@ function StatusBarImpl({
         </>
       )}
 
-      <span className="ml-auto numeric text-micro text-faint">
-        {replayActive ? `REPLAY ${replaySpeed}×` : 'PROVISIONAL POINT 1'}
+      <span
+        className={`ml-auto numeric text-micro ${liveNow ? 'text-bull' : feedKnown ? 'text-gold' : 'text-faint'}`}
+      >
+        {liveNow ? 'LIVE' : feedKnown ? 'PAUSED' : 'CONNECTING'} · {formatTickAge(liveStatus)}
       </span>
     </footer>
   );
