@@ -187,7 +187,7 @@ function SignalFeedImpl({
 
       <div
         ref={scrollRef}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        className="signal-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
       >
         {count === 0 ? (

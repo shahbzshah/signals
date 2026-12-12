@@ -35,7 +35,7 @@ function StatusBarImpl({ snapshot, liveStatus, loading, phase }: StatusBarProps)
   const feedKnown = liveStatus !== null && liveStatus.connected;
 
   return (
-    <footer className="flex h-6 items-center gap-2 overflow-hidden border-t border-hairline bg-canvas px-3">
+    <footer className="statusbar flex h-6 items-center gap-2 overflow-hidden border-t border-hairline bg-canvas px-3">
       <span className="numeric text-micro text-faint">UTC</span>
       <span className="text-faint" aria-hidden="true">
         ·
@@ -46,10 +46,10 @@ function StatusBarImpl({ snapshot, liveStatus, loading, phase }: StatusBarProps)
             {liveStatus?.sourceLabel ?? 'Live'} · {formatInteger(snapshot.bars)} bars ·{' '}
             {formatInteger(snapshot.signals.count)} signals
           </span>
-          <span className="text-faint" aria-hidden="true">
+          <span className="status-timing text-faint" aria-hidden="true">
             ·
           </span>
-          <span className="numeric text-micro text-faint">
+          <span className="status-timing numeric text-micro text-faint">
             engine{' '}
             {(snapshot.timing.macd + snapshot.timing.state).toFixed(0)} ms
             {snapshot.timing.resample > 0

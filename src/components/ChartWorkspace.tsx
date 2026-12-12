@@ -1080,7 +1080,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
         price: signals.price[index] ?? 0,
         stopLoss: signals.stopLoss[index] ?? 0,
         takeProfit: signals.takeProfit[index] ?? 0,
-        status: resolved ? (won ? 'WIN +2.0R' : 'LOSS −1.0R') : 'OPEN',
+        status: resolved ? (won ? `WIN +${data.plan.targetR.toFixed(1)}R` : 'LOSS −1.0R') : 'OPEN',
         tone: resolved ? (won ? 'text-bull' : 'text-bear') : 'text-faint',
       };
     }
@@ -1088,7 +1088,12 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
 
   return (
     <div className="chart-shell relative h-full w-full overflow-hidden bg-canvas">
-      <div ref={containerRef} className="absolute inset-0" aria-label={`${pairLabel} price and MACD chart`} />
+      <div
+        ref={containerRef}
+        className="absolute inset-0"
+        role="img"
+        aria-label={`${pairLabel} ${data.timeframe} price and MACD chart. Latest close ${formatPrice(close)}, ${changePercent.toFixed(2)} percent this bar.`}
+      />
 
       <div className="chart-legend pointer-events-none absolute left-3 top-1.5 z-10 select-none">
         <div className="flex items-baseline gap-2">
@@ -1099,14 +1104,14 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
           <span className="numeric text-micro text-faint">{formatDate(displayTime)}</span>
           <span className="numeric text-micro text-muted">{formatTime(displayTime)} UTC</span>
         </div>
-        <div className="mt-1 flex items-baseline gap-3">
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
           <span className="numeric text-body font-medium text-ink">{formatPrice(close)}</span>
           <span className={`numeric text-label ${change >= 0 ? 'text-bull' : 'text-bear'}`}>
             {formatSignedPrice(change)} ({change >= 0 ? '+' : ''}
             {changePercent.toFixed(2)}%)
           </span>
         </div>
-        <div className="numeric mt-1 flex items-baseline gap-3 text-micro text-muted">
+        <div className="numeric mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-micro text-muted">
           <span>
             O <span className="text-ink">{formatPrice(open)}</span>
           </span>
@@ -1136,7 +1141,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
           )}
         </div>
         {focusedTrade && (
-          <div className="numeric mt-1 flex items-baseline gap-3 text-micro text-muted">
+          <div className="numeric mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-micro text-muted">
             <span className={`font-medium ${focusedTrade.buy ? 'text-bull' : 'text-bear'}`}>
               {focusedTrade.buy ? 'BUY' : 'SELL'}
             </span>
@@ -1159,8 +1164,10 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
         className="chart-legend pointer-events-none absolute left-3 z-10 select-none"
         style={{ top: 0 }}
       >
-        <div className="mt-2 flex items-baseline gap-3">
-          <span className="section-label">MACD 12 26 9</span>
+        <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <span className="section-label">
+            MACD {data.options.fastLength} {data.options.slowLength} {data.options.signalLength}
+          </span>
           <span
             className={`numeric text-label ${
               !Number.isFinite(macd) ? 'text-faint' : macdGreen ? 'text-bull' : 'text-bear'

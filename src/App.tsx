@@ -609,7 +609,7 @@ export default function App() {
   );
 
   return (
-    <div className="grid h-full grid-rows-[44px_minmax(0,1fr)_24px] bg-canvas">
+    <div className="app-shell grid h-full grid-rows-[44px_minmax(0,1fr)_24px] bg-canvas">
       <TopBar
         pair={pair}
         onPairChange={handlePairChange}
@@ -623,8 +623,8 @@ export default function App() {
 
       <div
         ref={splitRef}
-        className="grid min-h-0"
-        style={{ gridTemplateColumns: `minmax(0, 1fr) 12px ${panelWidth}px` }}
+        className="app-split grid min-h-0"
+        style={{ '--panel-width': `${panelWidth}px` } as React.CSSProperties}
       >
         <main className="relative min-h-0 min-w-0">
           {chart}
@@ -657,7 +657,7 @@ export default function App() {
           onPointerCancel={handleDividerPointerUp}
           onDoubleClick={resetPanelWidth}
           onKeyDown={handleDividerKeyDown}
-          className={`group relative z-20 w-3 cursor-col-resize touch-none select-none outline-none ${
+          className={`panel-separator group relative z-20 w-3 cursor-col-resize touch-none select-none outline-none ${
             panelDragging ? 'bg-gold/15' : 'hover:bg-gold/10 focus-visible:bg-gold/10'
           }`}
         >
@@ -679,7 +679,7 @@ export default function App() {
           </span>
         </div>
 
-        <aside className="flex min-h-0 flex-col bg-panel">
+        <aside className="app-panel flex min-h-0 flex-col bg-panel">
           {snapshot ? (
             <SignalFeed
               signals={snapshot.signals}

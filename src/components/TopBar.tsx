@@ -81,6 +81,8 @@ function TopBarImpl({
   const [engineOpen, setEngineOpen] = useState(false);
   const [draft, setDraft] = useState<DraftOptions>(() => toDraft(options));
   const popoverRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const parsed = parseDraft(draft);
   // Liveness is the connection itself: the server already drops `connected`
   // after 3 consecutive failed polls/heartbeats. The last-tick age is not a
@@ -105,8 +107,15 @@ function TopBarImpl({
     setDraft(toDraft(options));
   }, [engineOpen, options]);
 
+  const closeEngine = (refocus: boolean) => {
+    setEngineOpen(false);
+    if (refocus) triggerRef.current?.focus();
+  };
+
   useEffect(() => {
     if (!engineOpen) return;
+    // Move focus into the dialog on open (WCAG modal-dialog pattern).
+    dialogRef.current?.querySelector<HTMLElement>('input, button:not([disabled])')?.focus();
     const closeOnPointer = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (popoverRef.current && target && !popoverRef.current.contains(target)) {
@@ -114,7 +123,26 @@ function TopBarImpl({
       }
     };
     const closeOnKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setEngineOpen(false);
+      if (event.key === 'Escape') {
+        closeEngine(true);
+        return;
+      }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const focusable = [
+        ...dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled])',
+        ),
+      ];
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener('pointerdown', closeOnPointer);
     document.addEventListener('keydown', closeOnKey);
@@ -122,6 +150,7 @@ function TopBarImpl({
       document.removeEventListener('pointerdown', closeOnPointer);
       document.removeEventListener('keydown', closeOnKey);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engineOpen]);
 
   const updateDraft = (field: keyof DraftOptions, value: string | boolean) => {
@@ -131,11 +160,11 @@ function TopBarImpl({
   const apply = () => {
     if (!parsed.options) return;
     onApplyOptions(parsed.options);
-    setEngineOpen(false);
+    closeEngine(true);
   };
 
   return (
-    <header className="relative z-30 flex h-11 items-stretch border-b border-hairline bg-canvas">
+    <header className="topbar relative z-30 flex h-11 items-stretch border-b border-hairline bg-canvas">
       <nav className="flex items-stretch pl-2" aria-label="Pair">
         {PAIRS.map((item) => (
           <button
@@ -158,7 +187,9 @@ function TopBarImpl({
           className={`size-1.5 rounded-full ${liveNow ? 'bg-bull' : feedKnown ? 'bg-gold' : 'bg-bear'}`}
           aria-hidden="true"
         />
-        <span className="section-label">{sourceLabel ? `${sourceLabel} live` : 'Live feed'}</span>
+        <span className="section-label max-sm:hidden">
+          {sourceLabel ? `${sourceLabel} live` : 'Live feed'}
+        </span>
         <span className={`numeric text-micro ${liveNow ? 'text-bull' : feedKnown ? 'text-gold' : 'text-bear'}`}>
           {liveLabel}
         </span>
@@ -190,6 +221,7 @@ function TopBarImpl({
 
         <div ref={popoverRef} className="relative">
           <button
+            ref={triggerRef}
             type="button"
             className="desk-button numeric"
             data-active={engineOpen}
@@ -204,7 +236,9 @@ function TopBarImpl({
 
           {engineOpen && (
             <div
+              ref={dialogRef}
               role="dialog"
+              aria-modal="true"
               aria-label="Engine parameters"
               className="absolute right-0 top-[34px] z-50 w-[296px] border border-hairline bg-panel p-3.5"
             >
@@ -229,6 +263,8 @@ function TopBarImpl({
                       min={1}
                       max={500}
                       value={draft[field]}
+                      aria-invalid={parsed.error ? true : undefined}
+                      aria-describedby={parsed.error ? 'engine-params-error' : undefined}
                       onChange={(event) => updateDraft(field, event.target.value)}
                     />
                   </label>
@@ -249,6 +285,8 @@ function TopBarImpl({
                     value={draft.zeroBreakConfirmBars}
                     onChange={(event) => updateDraft('zeroBreakConfirmBars', event.target.value)}
                     aria-label="Zero confirm bars"
+                    aria-invalid={parsed.error ? true : undefined}
+                    aria-describedby={parsed.error ? 'engine-params-error' : undefined}
                   />
                   <span className="text-micro text-faint">bars</span>
                 </div>
@@ -270,7 +308,9 @@ function TopBarImpl({
               </div>
 
               {parsed.error ? (
-                <p className="mt-3 text-micro text-bear">{parsed.error}</p>
+                <p id="engine-params-error" role="alert" className="mt-3 text-micro text-bear">
+                  {parsed.error}
+                </p>
               ) : (
                 <p className="mt-3 text-micro text-faint">
                   Defaults are byte-for-byte parity with the Python reference.
@@ -287,7 +327,7 @@ function TopBarImpl({
                   Reset defaults
                 </button>
                 <div className="flex items-center gap-1.5">
-                  <button type="button" className="desk-button" onClick={() => setEngineOpen(false)}>
+                  <button type="button" className="desk-button" onClick={() => closeEngine(true)}>
                     Cancel
                   </button>
                   <button
