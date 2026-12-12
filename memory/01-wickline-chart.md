@@ -24,8 +24,9 @@ When to open: chart looks/themes, ChartWorkspace, countdown, to-latest button, w
   App as `liveStatus` prop) — not from new-bar arrivals (up to 5 min on 5m).
 - Added Wickline's "go to latest" round button: shown when the visible right
   edge is behind the DATA edge (`start + range.to < bars - 1.5`), unlike
-  `followRef` which tracks the window edge. Click rebuilds the live window
-  if the panned window no longer contains the last bar, then follows.
+  `followRef` which tracks the window edge. Click follows the live edge.
+  (Rebased onto remote's whole-series native-pan rework: no window rebuild
+  on click anymore — the applyWindow branch was dropped in the rebase.)
 - Verified: typecheck clean, full vitest 74/74 (incl. Python parity),
   Playwright check: LIVE, 14 signals rendered, countdown ticking, button
   appears on pan-back and hides on click, zero console errors.
