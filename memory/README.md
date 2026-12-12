@@ -22,6 +22,7 @@ restarts). Never write secrets, tokens, or keys into a chapter.
 | `04-market-structure-filter.md` | Internal structure filter on 5m, marketStructure.ts, ruddy license |
 | `05-cross-pair-and-costs.md` | BTC/NDX backtests, fixtures, fees vs gross expectancy |
 | `06-audit-fixes.md` | Volume units, outlier guard, Deriv takeover, net expectancy, dead code |
+| `07-scalping-research.md` | 5m/1m scalping sweep, qualification result, sample-size wall, scalping skill |
 
 ## Usage
 
