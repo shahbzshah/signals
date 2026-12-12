@@ -78,15 +78,16 @@ export function filterConfluence(
  * RSI(2) 5/95 dip/spike filtered by Q-Trend + Supertrend with a 1.5 ATR
  * stop / 1R target: 58.5% wins, +0.17R, PF 1.41 (176 signals, 5/95 threshold).
  * The 3/97 threshold is better per-trade (69.6% wins, +0.39R, PF 2.29) but only
- * 46 signals in-sample. Everything else keeps the MACD PP1 feed on the 1 ATR / 2R plan.
+ * 46 signals in-sample. Everything else keeps the MACD PP1 feed on the 1 ATR / 1R plan
+ * (a 1R target wins ~50% by construction; analyzeCombinedSeries keeps the 2R research baseline).
  */
 export const STRATEGY_BY_TIMEFRAME: Readonly<Record<Timeframe, StrategyPlan>> = Object.freeze({
-  '1m': { source: 'PP1', stopAtr: 1, targetR: 2 },
+  '1m': { source: 'PP1', stopAtr: 1, targetR: 1 },
   '5m': { source: 'RSI2', stopAtr: 1.5, targetR: 1 },
-  '15m': { source: 'PP1', stopAtr: 1, targetR: 2 },
-  '1h': { source: 'PP1', stopAtr: 1, targetR: 2 },
-  '4h': { source: 'PP1', stopAtr: 1, targetR: 2 },
-  '1D': { source: 'PP1', stopAtr: 1, targetR: 2 },
+  '15m': { source: 'PP1', stopAtr: 1, targetR: 1 },
+  '1h': { source: 'PP1', stopAtr: 1, targetR: 1 },
+  '4h': { source: 'PP1', stopAtr: 1, targetR: 1 },
+  '1D': { source: 'PP1', stopAtr: 1, targetR: 1 },
 });
 
 interface RawEntry {

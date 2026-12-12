@@ -185,11 +185,11 @@ describe('analyzeStrategy', () => {
     }
   });
 
-  it('keeps PP1 on the 1 ATR / 2R plan for the other timeframes', () => {
+  it('runs PP1 on the 1 ATR / 1R plan for the other timeframes', () => {
     expect(analyzeStrategy(flipAt(400, 200), '15m').plan).toEqual({
       source: 'PP1',
       stopAtr: 1,
-      targetR: 2,
+      targetR: 1,
     });
   });
 });
