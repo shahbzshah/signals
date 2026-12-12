@@ -19,6 +19,7 @@ restarts). Never write secrets, tokens, or keys into a chapter.
 | `01-wickline-chart.md` | Chart theme/port, countdown, to-latest, wickline-ref |
 | `02-multi-pair-feeds.md` | Pair switching, ?symbol= routing, BTCUSDT, ^NDX/Yahoo feed |
 | `03-strategy-targets.md` | 1R vs 2R targets, win rate vs expectancy, STRATEGY_BY_TIMEFRAME |
+| `04-market-structure-filter.md` | Internal structure filter on 5m, marketStructure.ts, ruddy license |
 
 ## Usage
 

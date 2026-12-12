@@ -6,6 +6,7 @@ import type { QTrendSeries } from './qtrend';
 import { buildTradePlans, TRADE_ATR_PERIOD } from './tradePlan';
 import { computeSupertrend } from './supertrend';
 import type { SupertrendSeries } from './supertrend';
+import { computeInternalStructure } from './marketStructure';
 import type {
   AnalysisResult,
   CandleSeries,
@@ -75,15 +76,16 @@ export function filterConfluence(
 
 /**
  * Per-timeframe strategy, chosen on the full-year 1m fixture. 5m runs an
- * RSI(2) 5/95 dip/spike filtered by Q-Trend + Supertrend with a 1.5 ATR
- * stop / 1R target: 58.5% wins, +0.17R, PF 1.41 (176 signals, 5/95 threshold).
+ * RSI(2) 5/95 dip/spike filtered by Q-Trend + Supertrend, then internal market
+ * structure, with a 1.5 ATR stop / 1R target: 61.3% wins, +0.23R, PF 1.59 (119 of 176
+ * signals kept on the gold fixture). Without the structure filter: 58.5%, +0.17R, PF 1.41.
  * The 3/97 threshold is better per-trade (69.6% wins, +0.39R, PF 2.29) but only
  * 46 signals in-sample. Everything else keeps the MACD PP1 feed on the 1 ATR / 1R plan
  * (a 1R target wins ~50% by construction; analyzeCombinedSeries keeps the 2R research baseline).
  */
 export const STRATEGY_BY_TIMEFRAME: Readonly<Record<Timeframe, StrategyPlan>> = Object.freeze({
   '1m': { source: 'PP1', stopAtr: 1, targetR: 1 },
-  '5m': { source: 'RSI2', stopAtr: 1.5, targetR: 1 },
+  '5m': { source: 'RSI2', stopAtr: 1.5, targetR: 1, structure: 'internal' },
   '15m': { source: 'PP1', stopAtr: 1, targetR: 1 },
   '1h': { source: 'PP1', stopAtr: 1, targetR: 1 },
   '4h': { source: 'PP1', stopAtr: 1, targetR: 1 },
@@ -144,9 +146,12 @@ function analyzeWithPlan(
         : base.signals;
   // Non-MACD streams are only kept when both filters actually agree; PP1 keeps
   // its live warm-up escape so the feed is never empty before Q-Trend's first flip.
+  const structure = plan.structure === 'internal' ? computeInternalStructure(series) : null;
   const signals = filterConfluence(raw, qtrend, supertrend, {
     keepWhenNotReady: plan.source === 'PP1',
-  });
+  }).filter(
+    (signal) => structure === null || structure[signal.barIndex] === (signal.action === 'BUY' ? 1 : -1),
+  );
   const filterFinishedAt = performance.now();
 
   const trades = buildTradePlans(

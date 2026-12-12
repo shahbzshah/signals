@@ -121,6 +121,8 @@ export interface StrategyPlan {
   stopAtr: number;
   /** Target distance in R multiples. */
   targetR: number;
+  /** Keep only entries that agree with the internal market-structure trend at the signal bar. */
+  structure?: 'internal';
 }
 
 export interface AnalysisResult {

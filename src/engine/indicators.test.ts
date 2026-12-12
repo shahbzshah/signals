@@ -170,7 +170,7 @@ describe('analyzeCombinedSeries', () => {
 describe('analyzeStrategy', () => {
   it('runs the RSI2 dip with a 1.5 ATR stop / 1R target on 5m', () => {
     const analysis = analyzeStrategy(flipAt(800, 400), '5m');
-    expect(analysis.plan).toEqual({ source: 'RSI2', stopAtr: 1.5, targetR: 1 });
+    expect(analysis.plan).toEqual({ source: 'RSI2', stopAtr: 1.5, targetR: 1, structure: 'internal' });
     expect(analysis.trades).toHaveLength(analysis.signals.length);
     for (const trade of analysis.trades) {
       // risk = stopDistance = atr * stopAtr; entry-stopLoss = stopDistance
