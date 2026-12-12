@@ -427,7 +427,9 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     const length = end - start;
     const span = Math.max(30, range.to - range.from);
     internalRef.current = true;
-    chart.timeScale().setVisibleLogicalRange({ from: length + 3 - span, to: length + 3 });
+    // +2 (not +3): matches the continuous-scroll target at progress 0
+    // (last index length-1, +3 margin), so the two never fight/pull back.
+    chart.timeScale().setVisibleLogicalRange({ from: length + 2 - span, to: length + 2 });
     internalRef.current = false;
   }, []);
 
@@ -565,6 +567,9 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 10,
+        // followToEdge owns range shifting; the library default would shift
+        // again on every new bar (+2 bars per bar, drifting into whitespace).
+        shiftVisibleRangeOnNewBar: false,
         barSpacing: 8,
         minBarSpacing: 0.5,
         tickMarkFormatter: tickMark,
@@ -1031,6 +1036,32 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  // Continuous timeline scroll while following the live edge: between bars
+  // the axis otherwise sits pinned until the next bar lands (up to 15 min on
+  // 15m), which reads as a frozen chart. Advance the visible range by the
+  // elapsed fraction of the forming bar each tick; at the boundary the new
+  // bar's reset fraction lands exactly where the old bar's ~1.0 left off.
+  useEffect(() => {
+    if (!followRef.current) return;
+    const chart = chartRef.current;
+    const offset = exchangeOffsetRef.current;
+    if (!chart || offset === null) return;
+    const current = dataRef.current;
+    if (!current || current.bars === 0) return;
+    const duration = TIMEFRAME_SECONDS[current.timeframe];
+    const barStart = current.time[current.bars - 1] ?? 0;
+    const exchangeNow = nowMs / 1000 + offset;
+    const progress = clamp((exchangeNow - barStart) / duration, 0, 1);
+    const range = chart.timeScale().getVisibleLogicalRange();
+    if (!range) return;
+    const desiredTo = current.bars - 1 + progress + 3;
+    const shift = desiredTo - range.to;
+    if (Math.abs(shift) < 0.001) return;
+    internalRef.current = true;
+    chart.timeScale().setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
+    internalRef.current = false;
+  }, [nowMs]);
 
   const goToLatest = useCallback(() => {
     followRef.current = true;
