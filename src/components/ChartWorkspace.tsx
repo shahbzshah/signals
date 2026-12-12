@@ -600,7 +600,8 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
         borderVisible: false,
         wickUpColor: BULL,
         wickDownColor: BEAR,
-        priceLineVisible: false,
+        // Dashed last-price line across the pane (matches the axis tag).
+        priceLineVisible: true,
         lastValueVisible: true,
         priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
       },
