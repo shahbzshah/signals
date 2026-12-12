@@ -79,6 +79,12 @@ function StatusBarImpl({ snapshot, liveStatus, loading, phase }: StatusBarProps)
         className={`ml-auto numeric text-micro ${liveNow ? 'text-bull' : feedKnown ? 'text-gold' : 'text-faint'}`}
       >
         {liveNow ? 'LIVE' : feedKnown ? 'PAUSED' : 'CONNECTING'} · {formatTickAge(liveStatus)}
+        {(liveStatus?.rejectedTicks ?? 0) > 0 && (
+          <span title="Ticks held as outliers (>3% jump) until a second print agreed">
+            {' '}
+            · {liveStatus?.rejectedTicks} bad ticks rejected
+          </span>
+        )}
       </span>
     </footer>
   );

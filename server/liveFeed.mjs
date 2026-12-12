@@ -20,6 +20,8 @@
  * mergeCandles, encodeXAU1) are exported for tests.
  */
 
+import { createFeedHub } from './feedHub.mjs';
+
 const SYMBOL = 'PAXGUSDT';
 const DERIV_SYMBOL = 'frxXAUUSD';
 const GRANULARITY_SECONDS = 60;
@@ -73,6 +75,8 @@ const STATUS_INTERVAL_MS = 10000;
 const CONNECT_TIMEOUT_MS = 10000;
 const HISTORY_TIMEOUT_MS = 20000;
 const REST_BASE = process.env.BINANCE_REST_BASE ?? 'https://api.binance.com';
+/** How long Binance may stay dead after seeding before Deriv takes over. */
+const FAILOVER_MS = Number(process.env.BINANCE_FAILOVER_MS ?? 120_000);
 
 /** Floor an epoch to its UTC minute bucket. */
 export function bucketStart(epochSeconds, granularity = GRANULARITY_SECONDS) {
@@ -162,7 +166,9 @@ export function mergeCandles(existing, incoming) {
 export function encodeXAU1(candles) {
   const count = candles.length;
   const stride = count * 8;
-  const buffer = Buffer.allocUnsafe(16 + stride * 6);
+  // Explicit ArrayBuffer (not the pool): typed-array views below need exact
+  // 8-byte alignment, which pool offsets do not guarantee.
+  const buffer = Buffer.from(new ArrayBuffer(16 + stride * 6));
   buffer.write('XAU1', 0, 'ascii');
   buffer.writeUInt32LE(1, 4);
   buffer.writeUInt32LE(count, 8);
@@ -189,6 +195,32 @@ export function encodeXAU1(candles) {
   return buffer;
 }
 
+/** One outlier tick further than this fraction from the last close is held. */
+export const MAX_TICK_DEVIATION = 0.03;
+
+/** True when `quote` jumps more than `maxDeviation` from `lastClose`. */
+export function isOutlierTick(quote, lastClose, maxDeviation = MAX_TICK_DEVIATION) {
+  return (
+    Number.isFinite(quote) &&
+    Number.isFinite(lastClose) &&
+    lastClose > 0 &&
+    Math.abs(quote - lastClose) / lastClose > maxDeviation
+  );
+}
+
+/**
+ * Parse one Binance trade message. Volume is the traded quantity `q` in
+ * base-asset units — the same unit the REST backfill stores — so history
+ * and live bars can share one column.
+ */
+export function binanceTradeTick(data) {
+  const quote = Number(data?.p);
+  const epochMs = Number(data?.T);
+  const quantity = Number(data?.q);
+  if (!Number.isFinite(quote) || !Number.isFinite(epochMs)) return null;
+  return { quote, epochMs, quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 0 };
+}
+
 /** Fetch recent 1m candles from Binance REST API for backfill. */
 export async function fetchHistory(symbol = SYMBOL) {
   const pageSize = 1000; // Binance's cap per klines request
@@ -205,7 +237,9 @@ export async function fetchHistory(symbol = SYMBOL) {
     });
     if (endTime !== null) params.set('endTime', String(endTime));
 
-    const response = await fetch(`${REST_BASE}/api/v3/klines?${params}`);
+    const response = await fetch(`${REST_BASE}/api/v3/klines?${params}`, {
+      signal: AbortSignal.timeout(15_000),
+    });
     if (!response.ok) {
       throw new Error(`Binance REST error: ${response.status} ${response.statusText}`);
     }
@@ -224,7 +258,7 @@ export async function fetchHistory(symbol = SYMBOL) {
     high: Number(kline[2]),
     low: Number(kline[3]),
     close: Number(kline[4]),
-    volume: Number(kline[5]), // quote asset volume
+    volume: Number(kline[5]), // base asset volume (the unit live bars must match)
   }));
 }
 
@@ -234,13 +268,19 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
   const isGold = symbol === SYMBOL;
   const endpoints = binanceEndpoints(symbol);
   const candles = [];
-  const clients = new Set();
+  const hub = createFeedHub(() => status());
   let seeded = false;
   let seededBy = null;
   let source = null;
   let connected = false;
   let lastTick = null;
   let lastTickAtMs = 0;
+  let rejectedTicks = 0;
+  let pendingOutlier = null;
+  let cachedBuffer = null;
+  let cachedBufferKey = '';
+  let failoverTimer = null;
+  let derivTakeover = false;
   let statusTimer = null;
   let trialTimer = null;
 
@@ -253,7 +293,9 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
     return {
       connected,
       source,
-      sourceLabel: source === 'binance' ? 'Binance' : source === 'deriv' ? 'Deriv' : null,
+      sourceLabel:
+        source === 'binance' ? (isGold ? 'Binance PAXG' : 'Binance') : source === 'deriv' ? 'Deriv' : null,
+      rejectedTicks,
       symbol: source === 'deriv' ? DERIV_SYMBOL : symbol,
       candles: candles.length,
       lastTick,
@@ -269,19 +311,8 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
     };
   }
 
-  function broadcast(event, data) {
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const client of clients) {
-      try {
-        client.write(payload);
-      } catch {
-        // A dead client is dropped on its close handler; ignore here.
-      }
-    }
-  }
-
   function broadcastStatus() {
-    broadcast('status', status());
+    hub.broadcast('status', status());
   }
 
   /** First driver to seed owns the feed; later seeds are ignored. */
@@ -299,11 +330,25 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
 
   function onTick(epochSeconds, quote, volumeDelta = 1) {
     if (!seeded) return;
+    // One bad print must not set the forming bar's wick (it feeds ATR and
+    // the next stop). Hold an outlier until a second print agrees with it,
+    // so a real jump still lands, just one tick late.
+    const held = candles[candles.length - 1];
+    if (held && isOutlierTick(quote, held.close)) {
+      const confirmed =
+        pendingOutlier !== null && Math.abs(quote - pendingOutlier) / pendingOutlier <= 0.005;
+      if (!confirmed) {
+        pendingOutlier = quote;
+        rejectedTicks += 1;
+        return;
+      }
+    }
+    pendingOutlier = null;
     lastTick = epochSeconds;
     lastTickAtMs = Date.now();
     const { closed, forming } = applyTick(candles, epochSeconds, quote, GRANULARITY_SECONDS, volumeDelta);
-    if (closed) broadcast('candle', closed);
-    if (forming) broadcast('tick', { ...forming });
+    if (closed) hub.broadcast('candle', closed);
+    if (forming) hub.broadcast('tick', { ...forming });
   }
 
   function setConnected(value) {
@@ -352,10 +397,9 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
     function handleTradeMessage(data) {
       // Binance trade stream format:
       // { "e": "trade", "E": 123456789, "s": "PAXGUSDT", "t": 12345, "p": "1234.56", "q": "0.10", "T": 123456785, "m": true, "M": true }
-      const quote = Number(data.p);
-      const epochMs = Number(data.T); // trade time in milliseconds
-      if (!Number.isFinite(quote) || !Number.isFinite(epochMs)) return;
-      onTick(epochMs / 1000, quote);
+      const tick = binanceTradeTick(data);
+      if (!tick) return;
+      onTick(tick.epochMs / 1000, tick.quote, tick.quantity);
     }
 
     function handleTickerMessage(data) {
@@ -428,6 +472,11 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
 
       next.addEventListener('open', async () => {
         console.log(`[live] Binance connected to ${url}`);
+        if (failoverTimer) {
+          clearTimeout(failoverTimer);
+          failoverTimer = null;
+          derivTakeover = false;
+        }
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
@@ -501,6 +550,16 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
         stopTimers();
         broadcastStatus();
         scheduleReconnect();
+        // Binance seeded us, then died: give its reconnect loop a window,
+        // then let Deriv take over instead of retrying a dead source forever.
+        if (isGold && seeded && source === 'binance' && !failoverTimer) {
+          failoverTimer = setTimeout(() => {
+            failoverTimer = null;
+            derivTakeover = true;
+            console.log(`[live] Binance down for ${FAILOVER_MS} ms, Deriv takeover`);
+            deriv.start();
+          }, FAILOVER_MS);
+        }
       };
       next.addEventListener('close', onGone);
       next.addEventListener('error', (event) => {
@@ -625,6 +684,14 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
           // Deriv candle history carries no volume; live bars count ticks.
           volume: 0,
         }));
+        if (derivTakeover && seeded) {
+          // Binance seeded first but died: replace its series wholesale.
+          candles.length = 0;
+          seeded = false;
+          seededBy = null;
+          source = null;
+          derivTakeover = false;
+        }
         if (!trySeed(incoming, 'deriv')) {
           // Binance already seeded: this driver is done.
           stop();
@@ -636,6 +703,7 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
         reconnectDelayMs = RECONNECT_BASE_MS;
         subscribeTicks();
         setConnected(true);
+        hub.broadcast('reset', status());
         return;
       }
 
@@ -793,28 +861,21 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
 
   function snapshotBuffer() {
     if (!seeded || candles.length === 0) return null;
-    return encodeXAU1(candles);
-  }
-
-  function addClient(response) {
-    clients.add(response);
-    try {
-      response.write(`event: status\ndata: ${JSON.stringify(status())}\n\n`);
-    } catch {
-      clients.delete(response);
-    }
-  }
-
-  function removeClient(response) {
-    clients.delete(response);
+    const first = candles[0];
+    const last = candles[candles.length - 1];
+    const key = `${candles.length}|${first?.time}|${last?.time}|${last?.close}|${last?.volume}`;
+    if (key === cachedBufferKey && cachedBuffer) return cachedBuffer;
+    cachedBufferKey = key;
+    cachedBuffer = encodeXAU1(candles);
+    return cachedBuffer;
   }
 
   return {
     start,
     status,
     snapshotBuffer,
-    addClient,
-    removeClient,
+    addClient: hub.addClient,
+    removeClient: hub.removeClient,
     get seeded() {
       return seeded;
     },
@@ -822,7 +883,7 @@ export function createLiveFeed({ symbol = SYMBOL } = {}) {
       return source;
     },
     get clientCount() {
-      return clients.size;
+      return hub.clientCount;
     },
   };
 }

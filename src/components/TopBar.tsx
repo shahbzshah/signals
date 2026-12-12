@@ -7,6 +7,7 @@ import {
   type EngineOptions,
   type Timeframe,
 } from '../engine/types';
+import { STRATEGY_BY_TIMEFRAME } from '../engine/confluence';
 import { ChevronDownIcon } from './Icons';
 
 interface TopBarProps {
@@ -94,6 +95,10 @@ function TopBarImpl({
   const feedKnown = liveStatus !== null && liveStatus.connected;
   const liveLabel = liveNow ? 'LIVE' : feedKnown ? 'PAUSED' : 'CONNECTING';
   const sourceLabel = liveStatus?.sourceLabel ?? null;
+  // Non-PP1 timeframes (5m RSI2) take entries from another rule; the MACD
+  // lengths still drive the pane and zone columns, but not the entries.
+  const plan = STRATEGY_BY_TIMEFRAME[timeframe];
+  const nonPp1 = plan.source !== 'PP1';
   const defaultsActive =
     parsed.options !== null &&
     parsed.options.fastLength === DEFAULT_ENGINE_OPTIONS.fastLength &&
@@ -247,6 +252,13 @@ function TopBarImpl({
                 <span className="numeric text-micro text-faint">CM_MACD_EXTREME V84</span>
               </div>
 
+              {nonPp1 && (
+                <p className="mt-2 text-micro text-faint">
+                  {timeframe} entries come from {plan.source} — these lengths move the MACD pane
+                  only.
+                </p>
+              )}
+
               <div className="mt-3 grid grid-cols-3 gap-2">
                 {(
                   [
@@ -263,6 +275,7 @@ function TopBarImpl({
                       min={1}
                       max={500}
                       value={draft[field]}
+                      disabled={nonPp1}
                       aria-invalid={parsed.error ? true : undefined}
                       aria-describedby={parsed.error ? 'engine-params-error' : undefined}
                       onChange={(event) => updateDraft(field, event.target.value)}

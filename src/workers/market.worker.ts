@@ -1,18 +1,16 @@
 import {
   TIMEFRAME_SECONDS,
-  type AnalysisResult,
   type Candle,
   type CandleSeries,
   type EngineOptions,
 } from '../engine/types';
-import { analyzeStrategy, STRATEGY_BY_TIMEFRAME } from '../engine/confluence';
+import { analyzeStrategy } from '../engine/confluence';
 import { applyLiveBar, candlesToSeries } from '../engine/liveSeries';
 import { resampleSeries } from '../engine/resample';
-import { computeTradeStats } from '../engine/tradeStats';
+import { buildSnapshot } from './snapshot';
 import type {
   AnalysisPhase,
   AnalysisSnapshot,
-  SignalTable,
   WorkerRequest,
   WorkerResponse,
 } from '../data/protocol';
@@ -85,107 +83,6 @@ function seriesToCandles(series: CandleSeries): Candle[] {
   return candles;
 }
 
-function buildSignalTable(analysis: AnalysisResult): SignalTable {
-  const count = analysis.signals.length;
-  const table: SignalTable = {
-    count,
-    time: new Float64Array(count),
-    barIndex: new Uint32Array(count),
-    price: new Float64Array(count),
-    macd: new Float64Array(count),
-    signal: new Float64Array(count),
-    action: new Uint8Array(count),
-    zone: new Int8Array(count),
-    extremeTime: new Float64Array(count),
-    extremeMacd: new Float64Array(count),
-    stopLoss: new Float64Array(count),
-    takeProfit: new Float64Array(count),
-    risk: new Float64Array(count),
-    resolveBar: new Int32Array(count).fill(-1),
-    outcome: new Int8Array(count),
-    confluence: new Uint8Array(count),
-  };
-
-  for (let index = 0; index < count; index += 1) {
-    const signal = analysis.signals[index];
-    if (!signal) continue;
-    table.time[index] = signal.time;
-    table.barIndex[index] = signal.barIndex;
-    table.price[index] = signal.price;
-    table.macd[index] = signal.macd;
-    table.signal[index] = signal.signal;
-    table.action[index] = signal.action === 'BUY' ? 1 : 0;
-    table.zone[index] = signal.zone === 'ABOVE_ZERO' ? 1 : signal.zone === 'BELOW_ZERO' ? -1 : 0;
-    table.extremeTime[index] = signal.extremeTime;
-    table.extremeMacd[index] = signal.extremeMacd;
-    const trade = analysis.trades[index];
-    if (!trade) continue;
-    table.stopLoss[index] = trade.stopLoss;
-    table.takeProfit[index] = trade.takeProfit;
-    table.risk[index] = trade.risk;
-    table.resolveBar[index] = trade.resolveBar;
-    table.outcome[index] =
-      trade.outcome === 'WIN' ? 1 : trade.outcome === 'LOSS' ? -1 : 0;
-    table.confluence[index] = signal.confluence ?? 0;
-  }
-
-  return table;
-}
-
-function buildSnapshot(
-  timeframe: keyof typeof TIMEFRAME_SECONDS,
-  series: CandleSeries,
-  analysis: AnalysisResult,
-  compute: { fetch: number; resample: number },
-): AnalysisSnapshot {
-  const startedAt = performance.now();
-  const plan = analysis.plan ?? STRATEGY_BY_TIMEFRAME[timeframe];
-  const signals = buildSignalTable(analysis);
-  const stats = computeTradeStats(analysis.trades, plan.targetR);
-
-  const snapshot: AnalysisSnapshot = {
-    source: 'live',
-    timeframe,
-    options: analysis.options,
-    plan,
-    bars: analysis.bars,
-    sourceBars: liveCandles?.length ?? series.length,
-    time: series.time.slice(),
-    open: series.open.slice(),
-    high: series.high.slice(),
-    low: series.low.slice(),
-    close: series.close.slice(),
-    volume: series.volume.slice(),
-    macd: analysis.macd.slice(),
-    signal: analysis.signal.slice(),
-    zone: {
-      confirmedSide: analysis.zone.confirmedSide.slice(),
-      pendingSide: analysis.zone.pendingSide.slice(),
-      pendingBars: analysis.zone.pendingBars.slice(),
-      extremeValue: analysis.zone.extremeValue.slice(),
-      extremeTime: analysis.zone.extremeTime.slice(),
-    },
-    filters: {
-      qTrend: (analysis.filters?.qTrend ?? new Int8Array(analysis.bars)).slice(),
-      supertrend: (analysis.filters?.supertrend ?? new Int8Array(analysis.bars)).slice(),
-    },
-    signals,
-    stats,
-    timing: {
-      fetch: compute.fetch,
-      resample: compute.resample,
-      macd: analysis.timingMs.macd,
-      state: analysis.timingMs.state,
-      total: analysis.timingMs.macd + analysis.timingMs.state,
-    },
-  };
-
-  // Snapshot assembly time is folded into the total so the status bar reflects
-  // everything the worker did for this request without a second timer field.
-  snapshot.timing.total += performance.now() - startedAt;
-  return snapshot;
-}
-
 function transferables(snapshot: AnalysisSnapshot): Transferable[] {
   const list: Transferable[] = [
     snapshot.time.buffer,
@@ -250,7 +147,7 @@ function analyzeCurrent(
   return buildSnapshot(view.timeframe, series, analysis, {
     fetch: compute.fetch,
     resample: resampleMs,
-  });
+  }, liveCandles.length);
 }
 
 async function handleLoad(request: Extract<WorkerRequest, { type: 'load' }>) {

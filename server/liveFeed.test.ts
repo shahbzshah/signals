@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyTick, bucketStart, encodeXAU1, fetchHistory, mergeCandles } from './liveFeed.mjs';
+import {
+  applyTick,
+  binanceTradeTick,
+  bucketStart,
+  createLiveFeed,
+  encodeXAU1,
+  fetchHistory,
+  isOutlierTick,
+  mergeCandles,
+} from './liveFeed.mjs';
 
 const MINUTE = 1_765_000_020; // divisible by 60: a true UTC minute boundary
 
@@ -145,6 +154,40 @@ describe('fetchHistory', () => {
     expect(candles[0]?.time).toBe(0);
     expect(candles[1999]?.time).toBe(1_999);
     expect(candles[0]?.close).toBe(1);
+  });
+});
+
+describe('binanceTradeTick', () => {
+  it('uses traded quantity q as volume, matching REST base-asset units', () => {
+    expect(binanceTradeTick({ p: '3700.5', T: 1_765_000_020_000, q: '2.5' })).toEqual({
+      quote: 3700.5,
+      epochMs: 1_765_000_020_000,
+      quantity: 2.5,
+    });
+    expect(binanceTradeTick({ p: 'x', T: 1, q: '1' })).toBeNull();
+  });
+});
+
+describe('isOutlierTick', () => {
+  it('flags a jump beyond the deviation limit and passes ordinary moves', () => {
+    expect(isOutlierTick(4000, 4000)).toBe(false);
+    expect(isOutlierTick(4080, 4000)).toBe(false); // +2%
+    expect(isOutlierTick(4200, 4000)).toBe(true); // +5%
+    expect(isOutlierTick(3800, 4000)).toBe(true); // −5%
+    expect(isOutlierTick(4200, 0)).toBe(false); // no reference close yet
+  });
+});
+
+describe('createLiveFeed snapshot contract', () => {
+  it('has no snapshot before seeding and emits a status frame to a new client', () => {
+    const feed = createLiveFeed();
+    expect(feed.snapshotBuffer()).toBeNull();
+    const written: string[] = [];
+    const client = { write: (chunk: string) => written.push(chunk) };
+    feed.addClient(client);
+    expect(written.join('')).toContain('event: status');
+    expect(written.join('')).toContain('"connected":false');
+    feed.removeClient(client);
   });
 });
 

@@ -76,7 +76,7 @@ const SOURCE_LABEL: Record<StrategyPlan['source'], { short: string; title: strin
 function sampleNote(stats: TradeStats): string {
   const base = `Sample of ${formatInteger(stats.resolved)} resolved trade${
     stats.resolved === 1 ? '' : 's'
-  }`;
+  } in the current ~5,000-bar window`;
   return stats.sufficientSample ? base : `${base} — below the ${MIN_RESOLVED_SAMPLE}-trade minimum; treat as indicative`;
 }
 
@@ -119,6 +119,35 @@ function SignalFeedImpl({
     Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + OVERSCAN,
   );
 
+  const exportCsv = () => {
+    const header = 'time_utc,side,price,macd,zone,stop_loss,take_profit,risk,outcome,confluence';
+    const lines: string[] = [header];
+    for (let index = 0; index < count; index += 1) {
+      const buy = signals.action[index] === 1;
+      const status = tradeStatus(signals, index, asOfBar, plan.targetR);
+      lines.push(
+        [
+          new Date((signals.time[index] ?? 0) * 1000).toISOString(),
+          buy ? 'BUY' : 'SELL',
+          formatPrice(signals.price[index] ?? 0),
+          formatMacd(signals.macd[index] ?? 0),
+          zoneName(signals.zone[index] ?? 0),
+          formatPrice(signals.stopLoss[index] ?? 0),
+          formatPrice(signals.takeProfit[index] ?? 0),
+          formatPrice(signals.risk[index] ?? 0),
+          status.label,
+          (signals.confluence[index] ?? 0) === 1 ? 'QT+ST' : 'RAW',
+        ].join(','),
+      );
+    }
+    const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `signals-${timeframe}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const rows: { visual: number; signalIndex: number }[] = [];
   for (let visual = startVisual; visual < endVisual; visual += 1) {
     rows.push({ visual, signalIndex: count - 1 - visual });
@@ -136,7 +165,20 @@ function SignalFeedImpl({
             {SOURCE_LABEL[plan.source].short}
           </span>
         </div>
-        <span className="numeric text-micro text-muted">{formatInteger(signals.count)}</span>
+        <span className="flex items-baseline gap-2">
+          {count > 0 && (
+            <button
+              type="button"
+              onClick={exportCsv}
+              aria-label="Export signals as CSV"
+              title="Export signals as CSV"
+              className="numeric text-micro text-faint transition-colors hover:text-ink"
+            >
+              CSV
+            </button>
+          )}
+          <span className="numeric text-micro text-muted">{formatInteger(signals.count)}</span>
+        </span>
       </div>
 
       {count > 0 && (
@@ -156,6 +198,12 @@ function SignalFeedImpl({
               title={`Average R per resolved trade: (${plan.targetR}·${wins} − ${losses}) / ${stats.resolved}. ${plan.targetR}R win, −1R loss.`}
             >
               Exp {stats.resolved > 0 ? formatSignedR(stats.expectancyR) : '—'}
+            </span>
+            <span
+              className={`numeric ${dim}`}
+              title={`Net expectancy after an assumed ${(stats.costPct * 100).toFixed(2)}% round-trip cost per trade (fees + spread), charged as entry×cost/risk in R. Win, Exp and PF above are gross, before costs.`}
+            >
+              Net {stats.resolved > 0 ? formatSignedR(stats.netExpectancyR) : '—'}
             </span>
             <span
               className={`numeric ${dim}`}
@@ -254,7 +302,8 @@ function SignalFeedImpl({
 
       <div className="border-t border-hairline px-3 py-1.5">
         <span className="text-micro text-faint">
-          Entry = signal close · SL {plan.stopAtr}× ATR(14) · TP {plan.targetR}R · first touch wins
+          Entry = signal close · SL {plan.stopAtr}× ATR(14) · TP {plan.targetR}R · first touch wins ·
+          Win/Exp/PF gross, Net after assumed cost
         </span>
       </div>
     </section>

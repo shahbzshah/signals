@@ -32,7 +32,9 @@ function feedFor(request) {
 
 app.get('/api/health', (_request, response) => {
   const feed = feedFor(_request).status();
-  response.json({
+  // Unhealthy until the feed actually connects, or the deploy looks green
+  // while the app sits on CONNECTING forever.
+  response.status(feed.connected ? 200 : 503).json({
     ok: true,
     live: {
       connected: feed.connected,

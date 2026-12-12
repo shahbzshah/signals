@@ -8,6 +8,14 @@ import type { TradePlan } from './types';
  */
 export const MIN_RESOLVED_SAMPLE = 20;
 
+/**
+ * Assumed all-in round-trip cost as a fraction of notional (fees + typical
+ * spread), charged on every resolved trade. 0.05% is a mid estimate for a
+ * small account; the gross edge in this repo does not survive much above it
+ * (see memory/05). Change here and both the engine and the rail follow.
+ */
+export const ROUND_TRIP_COST_PCT = 0.0005;
+
 export interface TradeStats {
   wins: number;
   losses: number;
@@ -21,8 +29,15 @@ export interface TradeStats {
    * already seen. 0 when nothing has resolved.
    */
   winRate: number;
-  /** Average R per resolved trade: (R·wins − losses) / resolved. */
+  /** Average R per resolved trade: (R·wins − losses) / resolved. Gross. */
   expectancyR: number;
+  /**
+   * Average R per resolved trade after charging `costPct` of notional on
+   * every trade: per trade, `resultR − entry·costPct / risk`.
+   */
+  netExpectancyR: number;
+  /** Round-trip cost fraction the net figure assumes. */
+  costPct: number;
   /**
    * Gross profit over gross loss: (R·wins) / losses. 0 when there are no
    * losses (profit is unbounded in that case — see `hasUnboundedProfitFactor`)
@@ -47,19 +62,27 @@ export interface TradeStats {
 export function computeTradeStats(
   trades: readonly TradePlan[],
   targetR = TRADE_TARGET_R,
+  costPct = ROUND_TRIP_COST_PCT,
 ): TradeStats {
   let wins = 0;
   let losses = 0;
   let open = 0;
+  let netSumR = 0;
   for (const trade of trades) {
     if (trade.outcome === 'WIN') wins += 1;
     else if (trade.outcome === 'LOSS') losses += 1;
     else open += 1;
+    if (trade.outcome !== 'OPEN' && trade.risk > 0 && Number.isFinite(trade.risk)) {
+      netSumR += trade.resultR - (trade.entry * costPct) / trade.risk;
+    } else if (trade.outcome !== 'OPEN') {
+      netSumR += trade.resultR;
+    }
   }
 
   const resolved = wins + losses;
   const winRate = resolved > 0 ? wins / resolved : 0;
   const expectancyR = resolved > 0 ? (targetR * wins - losses) / resolved : 0;
+  const netExpectancyR = resolved > 0 ? netSumR / resolved : 0;
   const hasUnboundedProfitFactor = wins > 0 && losses === 0;
   const profitFactor = losses > 0 ? (targetR * wins) / losses : 0;
 
@@ -70,6 +93,8 @@ export function computeTradeStats(
     resolved,
     winRate,
     expectancyR,
+    netExpectancyR,
+    costPct,
     profitFactor,
     hasUnboundedProfitFactor,
     sufficientSample: resolved >= MIN_RESOLVED_SAMPLE,

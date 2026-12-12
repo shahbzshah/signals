@@ -10,6 +10,7 @@
  */
 
 import { encodeXAU1, mergeCandles } from './liveFeed.mjs';
+import { createFeedHub } from './feedHub.mjs';
 
 const SYMBOL = '^NDX';
 const CHART_URL =
@@ -45,7 +46,7 @@ export function parseYahooBars(json) {
 
 export function createYahooFeed() {
   const candles = [];
-  const clients = new Set();
+  const hub = createFeedHub(() => status());
   let seeded = false;
   let connected = false;
   let lastError = null;
@@ -74,17 +75,6 @@ export function createYahooFeed() {
     };
   }
 
-  function broadcast(event, data) {
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const client of clients) {
-      try {
-        client.write(payload);
-      } catch {
-        // Dropped on its close handler.
-      }
-    }
-  }
-
   async function poll() {
     if (inflight) return;
     inflight = true;
@@ -109,19 +99,19 @@ export function createYahooFeed() {
         console.log(`[live:^NDX] seeded ${candles.length} candles from Yahoo`);
       }
       const last = candles[candles.length - 1];
-      if (candles.length > prevCount && prevLast) broadcast('candle', { ...prevLast });
+      if (candles.length > prevCount && prevLast) hub.broadcast('candle', { ...prevLast });
       if (
         last &&
         (!prevLast || last.time !== prevLast.time || last.close !== prevLast.close)
       ) {
-        broadcast('tick', { ...last });
+        hub.broadcast('tick', { ...last });
       }
-      broadcast('status', status());
+      hub.broadcast('status', status());
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
       console.error(`[live:^NDX] poll failed: ${lastError}`);
       connected = false;
-      broadcast('status', status());
+      hub.broadcast('status', status());
     } finally {
       inflight = false;
     }
@@ -130,33 +120,29 @@ export function createYahooFeed() {
   function start() {
     void poll();
     timer = setInterval(() => void poll(), POLL_MS);
-    statusTimer = setInterval(() => broadcast('status', status()), STATUS_INTERVAL_MS);
+    statusTimer = setInterval(() => hub.broadcast('status', status()), STATUS_INTERVAL_MS);
   }
+
+  let cachedBuffer = null;
+  let cachedBufferKey = '';
 
   function snapshotBuffer() {
     if (!seeded || candles.length === 0) return null;
-    return encodeXAU1(candles);
-  }
-
-  function addClient(response) {
-    clients.add(response);
-    try {
-      response.write(`event: status\ndata: ${JSON.stringify(status())}\n\n`);
-    } catch {
-      clients.delete(response);
-    }
-  }
-
-  function removeClient(response) {
-    clients.delete(response);
+    const first = candles[0];
+    const last = candles[candles.length - 1];
+    const key = `${candles.length}|${first?.time}|${last?.time}|${last?.close}|${last?.volume}`;
+    if (key === cachedBufferKey && cachedBuffer) return cachedBuffer;
+    cachedBufferKey = key;
+    cachedBuffer = encodeXAU1(candles);
+    return cachedBuffer;
   }
 
   return {
     start,
     status,
     snapshotBuffer,
-    addClient,
-    removeClient,
+    addClient: hub.addClient,
+    removeClient: hub.removeClient,
     get seeded() {
       return seeded;
     },
@@ -164,7 +150,7 @@ export function createYahooFeed() {
       return seeded ? 'yahoo' : null;
     },
     get clientCount() {
-      return clients.size;
+      return hub.clientCount;
     },
   };
 }

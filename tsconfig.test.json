@@ -26,5 +26,5 @@
     "tests/**/*.ts",
     "vitest.config.ts"
   ],
-  "exclude": ["src/workers/**", "src/**/__fixtures__/**", "tests/e2e/**"]
+  "exclude": ["src/workers/market.worker.ts", "src/**/__fixtures__/**", "tests/e2e/**"]
 }

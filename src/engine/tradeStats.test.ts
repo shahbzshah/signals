@@ -59,6 +59,8 @@ describe('computeTradeStats', () => {
       resolved: 0,
       winRate: 0,
       expectancyR: 0,
+      netExpectancyR: 0,
+      costPct: 0.0005,
       profitFactor: 0,
       hasUnboundedProfitFactor: false,
       sufficientSample: false,
@@ -90,6 +92,17 @@ describe('computeTradeStats', () => {
     const stats = computeTradeStats(plans(5, 5, 0), 1);
     expect(stats.expectancyR).toBeCloseTo(0, 9);
     expect(stats.profitFactor).toBeCloseTo(1, 9);
+  });
+
+  it('charges round-trip cost per trade in the net expectancy', () => {
+    // Fixture plans: entry 100, risk 2. At 0.05% round trip the cost is
+    // 100*0.0005/2 = 0.025R per trade, so net trails gross by exactly that.
+    const stats = computeTradeStats(plans(5, 3, 2));
+    expect(stats.netExpectancyR).toBeCloseTo(stats.expectancyR - 0.025, 9);
+    expect(computeTradeStats(plans(5, 3, 2), 2, 0).netExpectancyR).toBeCloseTo(
+      stats.expectancyR,
+      9,
+    );
   });
 
   it('treats a 20-resolved sample as sufficient but 19 as not', () => {

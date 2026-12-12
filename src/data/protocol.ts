@@ -40,6 +40,8 @@ export interface LiveStatus {
   lastTick: number | null;
   lastTickAgeMs: number | null;
   serverTime: number;
+  /** Outlier ticks held/rejected by the server guard, when it reports them. */
+  rejectedTicks?: number;
   endpoint: string | null;
   connectAttempts: number;
   lastError: string | null;

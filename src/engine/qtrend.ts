@@ -64,15 +64,34 @@ export function computeQTrend(
 
   let lastSignal: -1 | 0 | 1 = 0;
 
+  // Monotonic deques over the rolling window: each bar enters and leaves
+  // once, so the window high/low is O(1) amortized instead of O(period).
+  const maxDeque: number[] = [];
+  const minDeque: number[] = [];
+  let maxHead = 0;
+  let minHead = 0;
+
   for (let index = 0; index < bars; index += 1) {
-    const from = Math.max(0, index - period + 1);
-    let highest = -Number.MAX_VALUE;
-    let lowest = Number.MAX_VALUE;
-    for (let bar = from; bar <= index; bar += 1) {
-      const close = series.close[bar] ?? 0;
-      if (close > highest) highest = close;
-      if (close < lowest) lowest = close;
+    const windowStart = Math.max(0, index - period + 1);
+    const closeNow = series.close[index] ?? 0;
+    while (maxHead < maxDeque.length && (maxDeque[maxHead] ?? 0) < windowStart) maxHead += 1;
+    while (
+      maxDeque.length > maxHead &&
+      (series.close[maxDeque[maxDeque.length - 1] ?? 0] ?? 0) <= closeNow
+    ) {
+      maxDeque.pop();
     }
+    maxDeque.push(index);
+    while (minHead < minDeque.length && (minDeque[minHead] ?? 0) < windowStart) minHead += 1;
+    while (
+      minDeque.length > minHead &&
+      (series.close[minDeque[minDeque.length - 1] ?? 0] ?? 0) >= closeNow
+    ) {
+      minDeque.pop();
+    }
+    minDeque.push(index);
+    const highest = series.close[maxDeque[maxHead] ?? index] ?? 0;
+    const lowest = series.close[minDeque[minHead] ?? index] ?? 0;
     const spread = highest - lowest;
     const mid = (highest + lowest) / 2;
     const open = series.open[index] ?? 0;

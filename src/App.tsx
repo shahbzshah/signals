@@ -399,6 +399,10 @@ export default function App() {
       const bar = parseBar(event);
       if (bar) queueLiveBar(bar, true);
     });
+    // Server swapped sources (Deriv takeover): resync the snapshot.
+    source.addEventListener('reset', () => {
+      setReloadAttempt((attempt) => attempt + 1);
+    });
     source.addEventListener('status', (event: MessageEvent) => {
       lastStreamEventAtRef.current = Date.now();
       try {

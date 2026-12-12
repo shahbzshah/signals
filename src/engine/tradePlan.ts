@@ -45,8 +45,9 @@ export function computeAtr(
 /**
  * Attach a trade plan to every signal and check it forward like a bot would.
  *
- * Entry is the signal bar close. Stop sits 1 ATR against the trade, target
- * 2 ATR with it (2R). Each trade becomes live on the bar after its signal
+ * Entry is the signal bar close. Distances come from the caller's plan
+ * (defaults here: 1 ATR stop / 2R target, the research baseline; live plans
+ * pass their own stopAtr/targetR). Each trade becomes live on the bar after its signal
  * and closes on the first bar whose range touches the stop or the target;
  * the stop is checked first, so a bar touching both counts as a loss.
  * A trade that never touches either stays OPEN with `resolveBar` -1.

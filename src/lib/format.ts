@@ -52,26 +52,6 @@ export function formatStamp(seconds: number, withYear = false): string {
   return `${formatShortDate(seconds)} ${withYear ? `${year} ` : ''}${formatTime(seconds)} UTC`;
 }
 
-/** 2026-10-30 14:35 — explicit UTC fields for the jump control. */
-export function formatDateTimeInput(seconds: number): string {
-  const { year, month, day, hours, minutes } = utcParts(seconds);
-  return `${year}-${pad(month + 1)}-${pad(day)} ${pad(hours)}:${pad(minutes)}`;
-}
-
-/** Parse explicit UTC fields ("YYYY-MM-DD HH:mm") back to Unix seconds. */
-export function parseDateTimeInput(value: string): number | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hours = Number(match[4]);
-  const minutes = Number(match[5]);
-  const seconds = Number(match[6] ?? 0);
-  if (![year, month, day, hours, minutes, seconds].every(Number.isFinite)) return null;
-  return Date.UTC(year, month - 1, day, hours, minutes, seconds) / 1000;
-}
-
 export function formatPrice(value: number): string {
   return value.toLocaleString('en-US', {
     minimumFractionDigits: 2,
