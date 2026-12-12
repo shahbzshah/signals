@@ -1,15 +1,76 @@
 import { STRATEGY_BY_TIMEFRAME } from '../engine/confluence';
 import { computeTradeStats } from '../engine/tradeStats';
-import type { AnalysisResult, CandleSeries, Timeframe } from '../engine/types';
+import type {
+  AnalysisResult,
+  CandleSeries,
+  ProvisionalSignal,
+  Timeframe,
+  TradePlan,
+} from '../engine/types';
 import type { AnalysisSnapshot, SignalTable } from '../data/protocol';
+
+/**
+ * Keep only signals confirmed by a closed candle whose stored fields match the
+ * bar they claim. A signal on the forming bar is provisional and can vanish,
+ * and a field mismatch means the row would describe a bar that never existed —
+ * both are dropped rather than displayed.
+ */
+export function confirmSignals(
+  analysis: AnalysisResult,
+  series: CandleSeries,
+): { signals: ProvisionalSignal[]; trades: (TradePlan | undefined)[]; dropped: number } {
+  const signals: ProvisionalSignal[] = [];
+  const trades: (TradePlan | undefined)[] = [];
+  let dropped = 0;
+  const barCount = Math.min(series.length, analysis.bars);
+
+  for (let index = 0; index < analysis.signals.length; index += 1) {
+    const signal = analysis.signals[index];
+    const trade = analysis.trades[index];
+    const bar = signal?.barIndex ?? -1;
+    const barTime = series.time[bar] ?? Number.NaN;
+    const barClose = series.close[bar] ?? Number.NaN;
+
+    const closed = bar >= 0 && bar <= barCount - 2;
+    const timeOk = Number.isFinite(barTime) && Math.abs((signal?.time ?? Number.NaN) - barTime) <= 0.5;
+    const priceOk =
+      Number.isFinite(barClose) &&
+      Number.isFinite(signal?.price) &&
+      Math.abs((signal?.price ?? Number.NaN) - barClose) <= Math.max(1e-9, Math.abs(barClose) * 1e-9);
+    const tradeOk =
+      trade === undefined ||
+      (Number.isFinite(trade.stopLoss) &&
+        Number.isFinite(trade.takeProfit) &&
+        Number.isFinite(trade.risk) &&
+        trade.risk > 0 &&
+        (signal?.action === 'BUY'
+          ? trade.stopLoss < signal.price && trade.takeProfit > signal.price
+          : trade.stopLoss > (signal?.price ?? 0) && trade.takeProfit < (signal?.price ?? 0)) &&
+        (trade.resolveBar === -1 || trade.resolveBar > bar) &&
+        (trade.outcome === 'OPEN' ? trade.resolveBar === -1 : trade.resolveBar >= 0));
+
+    if (!signal || !closed || !timeOk || !priceOk || !tradeOk) {
+      dropped += 1;
+      continue;
+    }
+    signals.push(signal);
+    // Keep the column index aligned with the signal even without a plan.
+    trades.push(trade);
+  }
+
+  return { signals, trades, dropped };
+}
 
 /**
  * Copy an analysis into the column-wise snapshot the main thread consumes.
  * Split out of the worker so the mapping is unit-testable: one swapped
  * column would otherwise ship silently (the chart still draws, wrong).
  */
-export function buildSignalTable(analysis: AnalysisResult): SignalTable {
-  const count = analysis.signals.length;
+export function buildSignalTable(
+  analysisSignals: readonly ProvisionalSignal[],
+  analysisTrades: readonly (TradePlan | undefined)[],
+): SignalTable {
+  const count = analysisSignals.length;
   const table: SignalTable = {
     count,
     time: new Float64Array(count),
@@ -30,7 +91,7 @@ export function buildSignalTable(analysis: AnalysisResult): SignalTable {
   };
 
   for (let index = 0; index < count; index += 1) {
-    const signal = analysis.signals[index];
+    const signal = analysisSignals[index];
     if (!signal) continue;
     table.time[index] = signal.time;
     table.barIndex[index] = signal.barIndex;
@@ -41,7 +102,7 @@ export function buildSignalTable(analysis: AnalysisResult): SignalTable {
     table.zone[index] = signal.zone === 'ABOVE_ZERO' ? 1 : signal.zone === 'BELOW_ZERO' ? -1 : 0;
     table.extremeTime[index] = signal.extremeTime;
     table.extremeMacd[index] = signal.extremeMacd;
-    const trade = analysis.trades[index];
+    const trade = analysisTrades[index];
     if (!trade) continue;
     table.stopLoss[index] = trade.stopLoss;
     table.takeProfit[index] = trade.takeProfit;
@@ -64,8 +125,12 @@ export function buildSnapshot(
 ): AnalysisSnapshot {
   const startedAt = performance.now();
   const plan = analysis.plan ?? STRATEGY_BY_TIMEFRAME[timeframe];
-  const signals = buildSignalTable(analysis);
-  const stats = computeTradeStats(analysis.trades, plan.targetR);
+  const confirmed = confirmSignals(analysis, series);
+  const signals = buildSignalTable(confirmed.signals, confirmed.trades);
+  const stats = computeTradeStats(
+    confirmed.trades.filter((trade): trade is TradePlan => trade !== undefined),
+    plan.targetR,
+  );
 
   const snapshot: AnalysisSnapshot = {
     source: 'live',
