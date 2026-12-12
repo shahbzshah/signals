@@ -8,6 +8,28 @@ import type {
 } from '../engine/types';
 import type { TradeStats } from '../engine/tradeStats';
 
+/** Tradeable pairs. `feed` is the server's ?symbol= key. */
+export type PairId = 'gold' | 'btc' | 'ndx';
+
+export const PAIRS: readonly { id: PairId; label: string; feed: string }[] = [
+  { id: 'gold', label: 'XAU/USD', feed: 'gold' },
+  { id: 'btc', label: 'BTC/USD', feed: 'btc' },
+  { id: 'ndx', label: 'NAS100', feed: 'ndx' },
+];
+
+export function pairLabel(pair: PairId): string {
+  return PAIRS.find((p) => p.id === pair)?.label ?? 'XAU/USD';
+}
+
+export function readStoredPair(): PairId {
+  try {
+    const value = globalThis.localStorage?.getItem('xau.pair');
+    return value === 'btc' || value === 'ndx' ? value : 'gold';
+  } catch {
+    return 'gold';
+  }
+}
+
 export interface LiveStatus {
   connected: boolean;
   /** 'deriv' | 'gold-api' | null (not seeded yet). */
@@ -93,7 +115,7 @@ export interface AnalysisSnapshot {
 export type AnalysisPhase = 'fetch' | 'resample' | 'analyze' | 'snapshot';
 
 export type WorkerRequest =
-  | { type: 'load'; requestId: number; timeframe: Timeframe; options: EngineOptions }
+  | { type: 'load'; requestId: number; timeframe: Timeframe; options: EngineOptions; pair?: PairId }
   | { type: 'analyze'; requestId: number; timeframe: Timeframe; options: EngineOptions }
   | { type: 'liveBar'; requestId: number; bar: Candle };
 

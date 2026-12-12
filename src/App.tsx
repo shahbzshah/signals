@@ -4,9 +4,9 @@ import { ChartWorkspace } from './components/ChartWorkspace';
 import { AlertPanel, SignalFeed, ZonePanel } from './components/SignalRail';
 import { StatusBar } from './components/StatusBar';
 import { TopBar } from './components/TopBar';
-import { MarketWorkerClient, fetchLiveStatus } from './data/marketClient';
-import type { AnalysisPhase, AnalysisSnapshot, LiveStatus, LiveStatusWithStream } from './data/protocol';
-import { upperBoundSignalBar } from './data/protocol';
+import { MarketWorkerClient, feedSymbol, fetchLiveStatus } from './data/marketClient';
+import type { AnalysisPhase, AnalysisSnapshot, LiveStatus, LiveStatusWithStream, PairId } from './data/protocol';
+import { pairLabel, readStoredPair, upperBoundSignalBar } from './data/protocol';
 import {
   DEFAULT_ENGINE_OPTIONS,
   type Candle,
@@ -25,6 +25,7 @@ import { clamp, formatPrice, formatStamp } from './lib/format';
 const STORAGE_NOTIFICATIONS = 'xau.notifications';
 const STORAGE_CHIME = 'xau.chime';
 const STORAGE_PANEL_WIDTH = 'xau.panelWidth';
+const STORAGE_PAIR = 'xau.pair';
 const PANEL_WIDTH_DEFAULT = 348;
 const PANEL_WIDTH_MIN = 220;
 const PANEL_WIDTH_MAX = 720;
@@ -88,11 +89,11 @@ function viewKey(timeframe: Timeframe, options: EngineOptions): string {
   ].join('/');
 }
 
-function LoadingPane({ label }: { label: string }) {
+function LoadingPane({ label, symbolLabel }: { label: string; symbolLabel: string }) {
   return (
     <div className="grid h-full place-items-center bg-canvas">
       <div className="text-center">
-        <p className="section-label">XAU/USD · Provisional Point 1</p>
+        <p className="section-label">{symbolLabel} · Provisional Point 1</p>
         <p className="mt-2 text-label text-muted">{label}</p>
         <div className="mx-auto mt-4 h-px w-40 bg-hairline">
           <div className="skeleton-pulse h-px w-1/2 bg-gold" />
@@ -125,6 +126,7 @@ function ErrorPane({
 }
 
 export default function App() {
+  const [pair, setPair] = useState<PairId>(() => readStoredPair());
   const [timeframe, setTimeframe] = useState<Timeframe>('5m');
   const [options, setOptions] = useState<EngineOptions>(DEFAULT_ENGINE_OPTIONS);
   const [snapshot, setSnapshot] = useState<AnalysisSnapshot | null>(null);
@@ -157,6 +159,7 @@ export default function App() {
   const loadSeqRef = useRef(0);
   const analyzeSeqRef = useRef(0);
   const timeframeRef = useRef(timeframe);
+  const pairRef = useRef(pair);
   const optionsRef = useRef(options);
   const alertedRef = useRef({ key: '', closedCount: 0 });
   const pendingBarRef = useRef<Candle | null>(null);
@@ -168,6 +171,7 @@ export default function App() {
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   timeframeRef.current = timeframe;
+  pairRef.current = pair;
   optionsRef.current = options;
 
   // Draggable chart/panel divider: the panel width is clamped so the chart
@@ -277,7 +281,7 @@ export default function App() {
       const requestId = ++loadSeqRef.current;
       client
         .loadLive(
-          { timeframe: timeframeRef.current, options: optionsRef.current },
+          { timeframe: timeframeRef.current, options: optionsRef.current, pair: pairRef.current },
           (nextPhase) => {
             if (requestId === loadSeqRef.current && !cancelled) setPhase(nextPhase);
           },
@@ -308,7 +312,7 @@ export default function App() {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [reloadAttempt]);
+  }, [reloadAttempt, pair]);
 
   // Timeframe / parameter changes re-run the engine over the loaded series.
   useEffect(() => {
@@ -322,7 +326,7 @@ export default function App() {
 
     client
       .analyze(
-        { timeframe, options },
+        { timeframe, options, pair: pairRef.current },
         (nextPhase) => {
           if (requestId === analyzeSeqRef.current) setPhase(nextPhase);
         },
@@ -373,7 +377,7 @@ export default function App() {
   // the snapshot so the series resyncs instead of trusting the gap.
   useEffect(() => {
     if (!liveReady) return;
-    const source = new EventSource('/api/live/stream');
+    const source = new EventSource(`/api/live/stream?symbol=${feedSymbol(pairRef.current)}`);
     let resyncOnOpen = false;
     lastStreamEventAtRef.current = Date.now();
 
@@ -424,7 +428,7 @@ export default function App() {
         flushTimerRef.current = null;
       }
     };
-  }, [liveReady, queueLiveBar, streamGeneration]);
+  }, [liveReady, queueLiveBar, streamGeneration, pair]);
 
   // Stream watchdog: a half-open EventSource fires no error and no events,
   // so the chart can freeze while the status poll still reports LIVE. If
@@ -446,7 +450,7 @@ export default function App() {
   useEffect(() => {
     if (!liveReady) return;
     const timer = window.setInterval(() => {
-      fetchLiveStatus()
+      fetchLiveStatus(pairRef.current)
         .then((next) => {
           setLiveStatus((current) => ({ ...next, streamOpen: current?.streamOpen ?? false }));
         })
@@ -455,7 +459,7 @@ export default function App() {
         });
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [liveReady]);
+  }, [liveReady, pair]);
 
   useEffect(() => {
     if (notificationsEnabled && permission !== 'granted') {
@@ -491,6 +495,7 @@ export default function App() {
       if (notificationsEnabled) {
         showSignalNotification({
           action,
+          symbol: pairLabel(pairRef.current),
           timeframe,
           price: formatPrice(price),
           time: formatStamp(time, true),
@@ -528,6 +533,23 @@ export default function App() {
     setTimeframe(next);
   }, []);
 
+  // Pair switch: drop the old pair's series/stream everywhere, then the
+  // load effect (keyed on `pair`) reseeds from the new feed.
+  const handlePairChange = useCallback((next: PairId) => {
+    if (next === pairRef.current) return;
+    try {
+      window.localStorage.setItem(STORAGE_PAIR, next);
+    } catch {
+      // Storage can be disabled; the choice simply won't persist.
+    }
+    alertedRef.current = { key: '', closedCount: 0 };
+    setFocusBar(null);
+    setLiveStatus(null);
+    setSnapshot(null);
+    setLiveReady(false);
+    setPair(next);
+  }, []);
+
   const handleApplyOptions = useCallback((next: EngineOptions) => {
     setOptions((current) => (optionsEqual(current, next) ? current : next));
   }, []);
@@ -558,7 +580,7 @@ export default function App() {
 
   const activeBar = snapshot ? snapshot.bars - 1 : 0;
   const activeTime = snapshot?.time[activeBar] ?? 0;
-  const snapshotKey = snapshot ? viewKey(snapshot.timeframe, snapshot.options) : '';
+  const snapshotKey = snapshot ? `${viewKey(snapshot.timeframe, snapshot.options)}/${pair}` : '';
 
   const chart = snapshot ? (
     <ChartWorkspace
@@ -568,6 +590,7 @@ export default function App() {
       focusToken={focusToken}
       focusBar={focusBar}
       liveStatus={liveStatus}
+      pairLabel={pairLabel(pair)}
     />
   ) : liveError || analysisError ? (
     <ErrorPane
@@ -582,12 +605,14 @@ export default function App() {
       }}
     />
   ) : (
-    <LoadingPane label="Connecting to the live feed…" />
+    <LoadingPane label="Connecting to the live feed…" symbolLabel={pairLabel(pair)} />
   );
 
   return (
     <div className="grid h-full grid-rows-[44px_minmax(0,1fr)_24px] bg-canvas">
       <TopBar
+        pair={pair}
+        onPairChange={handlePairChange}
         timeframe={timeframe}
         options={options}
         liveStatus={liveStatus}

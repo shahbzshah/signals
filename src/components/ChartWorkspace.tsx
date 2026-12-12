@@ -63,6 +63,8 @@ interface ChartWorkspaceProps {
   focusBar: number | null;
   /** Feed status heartbeat; its lastTick clocks the bar-close countdown. */
   liveStatus?: LiveStatusWithStream | null;
+  /** Pair label for the legend (XAU/USD, BTC/USD, NAS100). */
+  pairLabel?: string;
 }
 
 interface SeriesBundle {
@@ -247,7 +249,7 @@ function buildMarkers(
   return markers;
 }
 
-export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBar, liveStatus }: ChartWorkspaceProps) {
+export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBar, liveStatus, pairLabel = 'XAU/USD' }: ChartWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const bundleRef = useRef<SeriesBundle | null>(null);
@@ -1085,12 +1087,12 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
 
   return (
     <div className="chart-shell relative h-full w-full overflow-hidden bg-canvas">
-      <div ref={containerRef} className="absolute inset-0" aria-label="XAU/USD price and MACD chart" />
+      <div ref={containerRef} className="absolute inset-0" aria-label={`${pairLabel} price and MACD chart`} />
 
       <div className="chart-legend pointer-events-none absolute left-3 top-1.5 z-10 select-none">
         <div className="flex items-baseline gap-2">
           <span className="font-semibold text-ink" style={{ fontSize: 15 }}>
-            XAU/USD
+            {pairLabel}
           </span>
           <span className="numeric text-micro text-muted">{data.timeframe}</span>
           <span className="numeric text-micro text-faint">{formatDate(displayTime)}</span>

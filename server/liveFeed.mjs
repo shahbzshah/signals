@@ -33,15 +33,21 @@ const BINANCE_TRIAL_MS = Number(process.env.BINANCE_TRIAL_MS ?? 45000);
 // the chart look frozen), while the 24hr ticker pushes the last price about
 // once a second — that 1 s heartbeat is what keeps the forming candle
 // visibly moving. Ticker ticks carry no volume (see handleTickerMessage).
-const BINANCE_ENDPOINTS = process.env.BINANCE_WS_URLS
-  ? process.env.BINANCE_WS_URLS.split(',')
+// Per-symbol endpoints (gold override via BINANCE_WS_URLS is gold-only: the
+// override URLs name PAXG streams, so other symbols always derive their own).
+function binanceEndpoints(symbol) {
+  if (symbol === SYMBOL && process.env.BINANCE_WS_URLS) {
+    return process.env.BINANCE_WS_URLS.split(',')
       .map((entry) => entry.trim())
-      .filter(Boolean)
-  : [
-      'wss://stream.binance.com:9443/stream?streams=paxgusdt@trade/paxgusdt@ticker',
-      'wss://stream.binance.com:9443/ws/paxgusdt@ticker',
-      'wss://stream.binance.com:9443/ws/paxgusdt@trade',
-    ];
+      .filter(Boolean);
+  }
+  const s = symbol.toLowerCase();
+  return [
+    `wss://stream.binance.com:9443/stream?streams=${s}@trade/${s}@ticker`,
+    `wss://stream.binance.com:9443/ws/${s}@ticker`,
+    `wss://stream.binance.com:9443/ws/${s}@trade`,
+  ];
+}
 
 // Same failover list the Crash 1000 bot used: Deriv's public gateways.
 // The first entry is Deriv's public market-data gateway (no auth, and
@@ -184,7 +190,7 @@ export function encodeXAU1(candles) {
 }
 
 /** Fetch recent 1m candles from Binance REST API for backfill. */
-export async function fetchHistory() {
+export async function fetchHistory(symbol = SYMBOL) {
   const pageSize = 1000; // Binance's cap per klines request
   const pages = Math.ceil(HISTORY_COUNT / pageSize);
   const collected = [];
@@ -193,7 +199,7 @@ export async function fetchHistory() {
   for (let page = 0; page < pages; page += 1) {
     const limit = Math.min(pageSize, HISTORY_COUNT - collected.length);
     const params = new URLSearchParams({
-      symbol: SYMBOL,
+      symbol,
       interval: '1m',
       limit: String(limit),
     });
@@ -222,7 +228,11 @@ export async function fetchHistory() {
   }));
 }
 
-export function createLiveFeed() {
+export function createLiveFeed({ symbol = SYMBOL } = {}) {
+  // The Deriv fallback quotes gold only (frxXAUUSD); other symbols are
+  // Binance-only and must never seed from it.
+  const isGold = symbol === SYMBOL;
+  const endpoints = binanceEndpoints(symbol);
   const candles = [];
   const clients = new Set();
   let seeded = false;
@@ -244,7 +254,7 @@ export function createLiveFeed() {
       connected,
       source,
       sourceLabel: source === 'binance' ? 'Binance' : source === 'deriv' ? 'Deriv' : null,
-      symbol: source === 'deriv' ? DERIV_SYMBOL : SYMBOL,
+      symbol: source === 'deriv' ? DERIV_SYMBOL : symbol,
       candles: candles.length,
       lastTick,
       lastTickAgeMs: lastTickAtMs > 0 ? nowMs - lastTickAtMs : null,
@@ -282,7 +292,7 @@ export function createLiveFeed() {
     seeded = true;
     seededBy = sourceName;
     source = sourceName;
-    console.log(`[live] seeded ${candles.length} candles from ${sourceName}`);
+    console.log(`[live:${symbol}] seeded ${candles.length} candles from ${sourceName}`);
     broadcastStatus();
     return true;
   }
@@ -323,7 +333,7 @@ export function createLiveFeed() {
         // A live socket may have recovered after the failure that scheduled
         // this; never open a second connection alongside it.
         if (socket !== null && socket.readyState === 1) return;
-        endpointIndex = (endpointIndex + 1) % BINANCE_ENDPOINTS.length;
+        endpointIndex = (endpointIndex + 1) % endpoints.length;
         connect();
       }, delay);
     }
@@ -387,10 +397,10 @@ export function createLiveFeed() {
 
     async function connect() {
       if (stopped) return;
-      const url = BINANCE_ENDPOINTS[endpointIndex] ?? BINANCE_ENDPOINTS[0];
+      const url = endpoints[endpointIndex] ?? endpoints[0];
       binanceState.endpoint = url;
       binanceState.connectAttempts += 1;
-      console.log(`[live] Binance connect attempt ${binanceState.connectAttempts} to ${url}`);
+      console.log(`[live:${symbol}] Binance connect attempt ${binanceState.connectAttempts} to ${url}`);
       let next;
       try {
         next = new WebSocket(url);
@@ -437,7 +447,7 @@ export function createLiveFeed() {
         if (!seeded) {
           try {
             console.log('[live] fetching history from Binance REST...');
-            const history = await fetchHistory();
+            const history = await fetchHistory(symbol);
             if (stopped) return;
             if (!trySeed(history, 'binance')) {
               // Deriv seeded while the REST pages were in flight.
@@ -774,7 +784,7 @@ export function createLiveFeed() {
     // Binance gets a head start; if it has not seeded by then, the Deriv
     // fallback starts. Whichever seeds first owns the feed (see trySeed).
     trialTimer = setTimeout(() => {
-      if (!seeded) {
+      if (!seeded && isGold) {
         console.log('[live] Binance trial expired, starting Deriv fallback');
         deriv.start();
       }

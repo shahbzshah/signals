@@ -69,6 +69,7 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 
 export interface SignalNotification {
   action: 'BUY' | 'SELL';
+  symbol?: string;
   timeframe: string;
   price: string;
   time: string;
@@ -78,7 +79,7 @@ export interface SignalNotification {
 export function showSignalNotification(signal: SignalNotification) {
   if (!notificationsSupported() || Notification.permission !== 'granted') return;
   try {
-    const notification = new Notification(`${signal.action} · XAU/USD ${signal.timeframe}`, {
+    const notification = new Notification(`${signal.action} · ${signal.symbol ?? 'XAU/USD'} ${signal.timeframe}`, {
       body: `Provisional Point 1 · ${signal.price} · ${signal.time} UTC${
         signal.trade ? ` · ${signal.trade}` : ''
       }`,

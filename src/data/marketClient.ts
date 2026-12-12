@@ -3,13 +3,20 @@ import type {
   AnalysisPhase,
   AnalysisSnapshot,
   LiveStatus,
+  PairId,
   WorkerRequest,
   WorkerResponse,
 } from './protocol';
+import { PAIRS } from './protocol';
 
 export interface ViewParams {
   timeframe: Timeframe;
   options: EngineOptions;
+  pair: PairId;
+}
+
+export function feedSymbol(pair: PairId): string {
+  return PAIRS.find((p) => p.id === pair)?.feed ?? 'gold';
 }
 
 interface PendingRequest {
@@ -79,7 +86,7 @@ export class MarketWorkerClient {
   /** Fetch the live snapshot from the server and analyze it for this view. */
   loadLive(params: ViewParams, onProgress?: (phase: AnalysisPhase) => void): Promise<AnalysisSnapshot> {
     return this.request(
-      { type: 'load', requestId: this.nextRequestId++, timeframe: params.timeframe, options: params.options },
+      { type: 'load', requestId: this.nextRequestId++, timeframe: params.timeframe, options: params.options, pair: params.pair },
       onProgress,
     );
   }
@@ -116,8 +123,8 @@ export class MarketWorkerClient {
   }
 }
 
-export async function fetchLiveStatus(): Promise<LiveStatus> {
-  const response = await fetch('/api/live/status');
+export async function fetchLiveStatus(pair: PairId = 'gold'): Promise<LiveStatus> {
+  const response = await fetch(`/api/live/status?symbol=${feedSymbol(pair)}`);
   if (!response.ok) throw new Error(`Live status failed to load (${response.status})`);
   return (await response.json()) as LiveStatus;
 }

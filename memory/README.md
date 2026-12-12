@@ -17,6 +17,7 @@ restarts). Never write secrets, tokens, or keys into a chapter.
 | File | When to open |
 |---|---|
 | `01-wickline-chart.md` | Chart theme/port, countdown, to-latest, wickline-ref |
+| `02-multi-pair-feeds.md` | Pair switching, ?symbol= routing, BTCUSDT, ^NDX/Yahoo feed |
 
 ## Usage
 

@@ -259,7 +259,8 @@ async function handleLoad(request: Extract<WorkerRequest, { type: 'load' }>) {
 
   progress(requestId, 'fetch');
   const startedAt = performance.now();
-  const response = await fetch('/api/live/snapshot', { cache: 'no-store' });
+  const pair = request.pair ?? 'gold';
+  const response = await fetch(`/api/live/snapshot?symbol=${pair}`, { cache: 'no-store' });
   if (response.status === 503) {
     throw new Error('Live feed not ready yet (503)');
   }

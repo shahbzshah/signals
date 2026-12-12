@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import type { LiveStatusWithStream } from '../data/protocol';
+import type { LiveStatusWithStream, PairId } from '../data/protocol';
+import { PAIRS } from '../data/protocol';
 import {
   DEFAULT_ENGINE_OPTIONS,
   TIMEFRAMES,
@@ -9,6 +10,8 @@ import {
 import { ChevronDownIcon } from './Icons';
 
 interface TopBarProps {
+  pair: PairId;
+  onPairChange: (pair: PairId) => void;
   timeframe: Timeframe;
   options: EngineOptions;
   liveStatus: LiveStatusWithStream | null;
@@ -66,6 +69,8 @@ function parseDraft(draft: DraftOptions): { options: EngineOptions | null; error
 }
 
 function TopBarImpl({
+  pair,
+  onPairChange,
   timeframe,
   options,
   liveStatus,
@@ -131,11 +136,20 @@ function TopBarImpl({
 
   return (
     <header className="relative z-30 flex h-11 items-stretch border-b border-hairline bg-canvas">
-      <div className="flex items-center gap-2.5 pl-4 pr-3">
-        <span className="size-1.5 bg-gold" aria-hidden="true" />
-        <span className="text-body font-semibold tracking-[0.01em] text-ink">XAU/USD</span>
-        <span className="section-label">Spot</span>
-      </div>
+      <nav className="flex items-stretch pl-2" aria-label="Pair">
+        {PAIRS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="tf-tab text-body font-semibold tracking-[0.01em]"
+            data-active={item.id === pair}
+            onClick={() => onPairChange(item.id)}
+            aria-pressed={item.id === pair}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
 
       <div className="my-2 w-px bg-hairline" aria-hidden="true" />
 
