@@ -258,6 +258,9 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
   const macdStateRef = useRef<MacdState>({ time: null, green: null, macd: 0, valid: false });
   const nextSignalRef = useRef(0);
   const followRef = useRef(true);
+  // Right edge (`range.to`) last placed by follow itself; a pan away from
+  // this point is the operator taking over (see the scroll effect below).
+  const lastFollowToRef = useRef<number | null>(null);
   // Mirrors followRef for rendering Wickline's "go to latest" button.
   const [following, setFollowing] = useState(true);
   // Exchange clock minus local clock, sampled when a new bar first arrives;
@@ -380,6 +383,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       if (visible !== null) {
         const from = Math.max(0, length - visible - 2);
         chart.timeScale().setVisibleLogicalRange({ from, to: length + 2 });
+        lastFollowToRef.current = length + 2;
       } else if (options.preserve && previousRange) {
         const shift = previous.start - start;
         chart.timeScale().setVisibleLogicalRange({
@@ -413,6 +417,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       internalRef.current = true;
       chart.timeScale().setVisibleLogicalRange({ from, to });
       internalRef.current = false;
+      lastFollowToRef.current = null;
       onDone?.();
     },
     [applyWindow],
@@ -431,6 +436,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     // (last index length-1, +3 margin), so the two never fight/pull back.
     chart.timeScale().setVisibleLogicalRange({ from: length + 2 - span, to: length + 2 });
     internalRef.current = false;
+    lastFollowToRef.current = length + 2;
   }, []);
 
   const appendMacd = useCallback((index: number) => {
@@ -747,10 +753,15 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       // Following means pinned at the edge (anchor: length+2). Any real pan
       // back stops it — the old length-10 slack let the 1s scroll effect
       // yank the view back to the edge while the operator was dragging.
-      followRef.current = range.to >= length - 2;
-      // The button tracks the DATA edge (Wickline's updateToLatest), not the
-      // window edge: followRef above stays true near an older window's end.
-      setFollowing(start + range.to >= current.bars - 1.5);
+      // Once follow itself placed the edge (lastFollowToRef), any pan away
+      // from that exact point stops follow, however small.
+      followRef.current =
+        lastFollowToRef.current !== null && range.to < lastFollowToRef.current - 0.5
+          ? false
+          : range.to >= length - 2;
+      // The button mirrors the follow decision: hiding it while follow is
+      // off would strand the operator with no way back to the live edge.
+      setFollowing(followRef.current && start + range.to >= current.bars - 1.5);
     };
 
     const handleCrosshair = (param: { point?: unknown; time?: unknown; logical?: number | null }) => {
@@ -1048,24 +1059,32 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
   useEffect(() => {
     if (!followRef.current) return;
     const chart = chartRef.current;
-    const offset = exchangeOffsetRef.current;
-    if (!chart || offset === null) return;
     const current = dataRef.current;
-    if (!current || current.bars === 0) return;
-    const duration = TIMEFRAME_SECONDS[current.timeframe];
-    const barStart = current.time[current.bars - 1] ?? 0;
-    const exchangeNow = nowMs / 1000 + offset;
-    const progress = clamp((exchangeNow - barStart) / duration, 0, 1);
+    if (!chart || !current || current.bars === 0) return;
     const range = chart.timeScale().getVisibleLogicalRange();
     if (!range) return;
-    // Operator panned away before the range handler caught up: stop
+    // Operator panned away from where follow last placed the edge: stop
     // following for good (until «go to latest») instead of snapping back.
-    if (range.to < current.bars + 2 - 0.5) {
+    // Tracking our own last set-point matters: an anchor based on bar count
+    // alone let small pans (≤2 bars) slip under it and get yanked back.
+    // Checked before the clock offset: that offset is sampled from the
+    // first heartbeat/bar, and follow must stop even before it exists.
+    const lastSetTo = lastFollowToRef.current;
+    if (lastSetTo !== null && range.to < lastSetTo - 0.5) {
+      // Keep lastFollowToRef as a tombstone: handleRange must not re-enable
+      // follow for later small pans still near the old edge.
       followRef.current = false;
       setFollowing(false);
       return;
     }
+    const offset = exchangeOffsetRef.current;
+    if (offset === null) return;
+    const duration = TIMEFRAME_SECONDS[current.timeframe];
+    const barStart = current.time[current.bars - 1] ?? 0;
+    const exchangeNow = nowMs / 1000 + offset;
+    const progress = clamp((exchangeNow - barStart) / duration, 0, 1);
     const desiredTo = current.bars - 1 + progress + 3;
+    lastFollowToRef.current = desiredTo;
     const shift = desiredTo - range.to;
     if (Math.abs(shift) < 0.001) return;
     internalRef.current = true;
