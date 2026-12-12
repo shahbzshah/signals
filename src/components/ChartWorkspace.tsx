@@ -744,7 +744,10 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       const length = end - start;
       if (length <= 0) return;
 
-      followRef.current = range.to >= length - 10;
+      // Following means pinned at the edge (anchor: length+2). Any real pan
+      // back stops it — the old length-10 slack let the 1s scroll effect
+      // yank the view back to the edge while the operator was dragging.
+      followRef.current = range.to >= length - 2;
       // The button tracks the DATA edge (Wickline's updateToLatest), not the
       // window edge: followRef above stays true near an older window's end.
       setFollowing(start + range.to >= current.bars - 1.5);
@@ -1055,6 +1058,13 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     const progress = clamp((exchangeNow - barStart) / duration, 0, 1);
     const range = chart.timeScale().getVisibleLogicalRange();
     if (!range) return;
+    // Operator panned away before the range handler caught up: stop
+    // following for good (until «go to latest») instead of snapping back.
+    if (range.to < current.bars + 2 - 0.5) {
+      followRef.current = false;
+      setFollowing(false);
+      return;
+    }
     const desiredTo = current.bars - 1 + progress + 3;
     const shift = desiredTo - range.to;
     if (Math.abs(shift) < 0.001) return;
