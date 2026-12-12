@@ -49,26 +49,26 @@ describe('exitMarkersForWindow', () => {
   it('draws one dot per trade resolved inside the window', () => {
     const markers = exitMarkersForWindow(table, barTime(40), 0, 40, 39);
     expect(markers).toHaveLength(2);
-    expect(markers[0]?.color).toBe('#1FA971');
+    expect(markers[0]?.color).toBe('#2EBD85');
     expect(markers[0]?.shape).toBe('circle');
     expect(markers[0]?.position).toBe('inBar');
     expect(markers[0]?.size).toBe(2);
     // The dot sits on the resolve bar's time (bar 14), not the signal bar.
     expect(markers[0]?.time).toBe(1_700_000_000 + 14 * 300);
-    expect(markers[1]?.color).toBe('#D94B57');
+    expect(markers[1]?.color).toBe('#F6465D');
     expect(markers[1]?.time).toBe(1_700_000_000 + 25 * 300);
   });
 
   it('hides exits ahead of the playhead', () => {
     const markers = exitMarkersForWindow(table, barTime(40), 0, 40, 20);
     expect(markers).toHaveLength(1);
-    expect(markers[0]?.color).toBe('#1FA971');
+    expect(markers[0]?.color).toBe('#2EBD85');
   });
 
   it('includes a trade entered before the window that resolves inside it', () => {
     const markers = exitMarkersForWindow(table, barTime(40), 22, 40, 39);
     expect(markers).toHaveLength(1);
-    expect(markers[0]?.color).toBe('#D94B57');
+    expect(markers[0]?.color).toBe('#F6465D');
   });
 
   it('draws nothing when no trade resolved in the window', () => {

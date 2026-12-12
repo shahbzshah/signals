@@ -567,6 +567,7 @@ export default function App() {
       liveSeq={liveSeq}
       focusToken={focusToken}
       focusBar={focusBar}
+      liveStatus={liveStatus}
     />
   ) : liveError || analysisError ? (
     <ErrorPane

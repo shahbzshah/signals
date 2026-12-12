@@ -21,8 +21,10 @@ import {
   type WhitespaceData,
 } from 'lightweight-charts';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AnalysisSnapshot } from '../data/protocol';
+import type { AnalysisSnapshot, LiveStatusWithStream } from '../data/protocol';
 import { lowerBoundSignalBar } from '../data/protocol';
+import { TIMEFRAME_SECONDS } from '../engine/types';
+import { barRemaining, formatRemaining } from './chartCountdown';
 import { exitMarkersForWindow, hasExitAtBar } from './tradeMarkers';
 import {
   clamp,
@@ -34,15 +36,20 @@ import {
   utcParts,
 } from '../lib/format';
 
-const BULL = '#1FA971';
-const BEAR = '#D94B57';
-const MUTED = '#8B94A5';
-const GRID = '#151920';
-const HAIRLINE = '#222731';
-const GOLD = '#C9A227';
+// Wickline "crimson" dark preset (wickline-ref public/js/theme.js) + its dark
+// chart chrome (chart-view.js THEMES.dark). Tokens in styles/tokens.css match.
+const BULL = '#2EBD85';
+const BEAR = '#F6465D';
+const MUTED = '#A8A4A6'; // scale text
+const SIG = '#8D898B'; // muted: MACD signal line, zero level
+const GRID = '#1B1B1F';
+const HAIRLINE = '#26262B';
+const CROSSHAIR = '#77737A';
+const LABEL_BG = '#3E3D3F'; // mix(chartBg, text, 0.22) per Wickline theme.js
+const ACCENT = '#E5484D';
 
-const BULL_VOLUME = 'rgba(31, 169, 113, 0.16)';
-const BEAR_VOLUME = 'rgba(217, 75, 87, 0.16)';
+const BULL_VOLUME = 'rgba(46, 189, 133, 0.5)';
+const BEAR_VOLUME = 'rgba(246, 70, 93, 0.5)';
 
 const VISIBLE_BARS = 150;
 
@@ -54,6 +61,8 @@ interface ChartWorkspaceProps {
   liveSeq: number;
   focusToken: number;
   focusBar: number | null;
+  /** Feed status heartbeat; its lastTick clocks the bar-close countdown. */
+  liveStatus?: LiveStatusWithStream | null;
 }
 
 interface SeriesBundle {
@@ -238,7 +247,7 @@ function buildMarkers(
   return markers;
 }
 
-export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBar }: ChartWorkspaceProps) {
+export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBar, liveStatus }: ChartWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const bundleRef = useRef<SeriesBundle | null>(null);
@@ -247,6 +256,12 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
   const macdStateRef = useRef<MacdState>({ time: null, green: null, macd: 0, valid: false });
   const nextSignalRef = useRef(0);
   const followRef = useRef(true);
+  // Mirrors followRef for rendering Wickline's "go to latest" button.
+  const [following, setFollowing] = useState(true);
+  // Exchange clock minus local clock, sampled when a new bar first arrives;
+  // the countdown hides until a live bar has been seen (see chartCountdown).
+  const exchangeOffsetRef = useRef<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const internalRef = useRef(false);
   // The operator panned the price scale by hand (vertical drag): the price
   // view stays where they put it until they double-tap to reset. While set,
@@ -503,18 +518,21 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     const container = containerRef.current;
     if (!container) return;
 
+    // Wickline chart-view.js chartOptions(): system font at 12px, solid
+    // crosshair, rightOffset 10. Bottom margin stays at 0.24 (not Wickline's
+    // 0.12) because our volume histogram overlays the price pane.
     const chart = createChart(container, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: '#0B0D10' },
+        background: { type: ColorType.Solid, color: '#0F0F11' },
         textColor: MUTED,
-        fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-        fontSize: 10,
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif',
+        fontSize: 12,
         attributionLogo: false,
         panes: {
           enableResize: true,
           separatorColor: HAIRLINE,
-          separatorHoverColor: '#3B4350',
+          separatorHoverColor: 'rgba(229, 72, 77, 0.3)',
         },
       },
       grid: {
@@ -524,27 +542,27 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
-          color: '#3B4350',
+          color: CROSSHAIR,
           width: 1,
-          style: LineStyle.Dashed,
-          labelBackgroundColor: '#1B2028',
+          style: LineStyle.Solid,
+          labelBackgroundColor: LABEL_BG,
         },
         horzLine: {
-          color: '#3B4350',
+          color: CROSSHAIR,
           width: 1,
-          style: LineStyle.Dashed,
-          labelBackgroundColor: '#1B2028',
+          style: LineStyle.Solid,
+          labelBackgroundColor: LABEL_BG,
         },
       },
       rightPriceScale: {
         borderColor: HAIRLINE,
-        scaleMargins: { top: 0.08, bottom: 0.24 },
+        scaleMargins: { top: 0.1, bottom: 0.24 },
       },
       timeScale: {
         borderColor: HAIRLINE,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 4,
+        rightOffset: 10,
         barSpacing: 8,
         minBarSpacing: 0.5,
         tickMarkFormatter: tickMark,
@@ -626,7 +644,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     const macdSignal = chart.addSeries(
       LineSeries,
       {
-        color: MUTED,
+        color: SIG,
         lineWidth: 1,
         priceLineVisible: false,
         lastValueVisible: false,
@@ -637,7 +655,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     );
     macdGreen.createPriceLine({
       price: 0,
-      color: '#343B47',
+      color: SIG,
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: false,
@@ -675,7 +693,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
 
     chart.priceScale('right', 0).applyOptions({
       borderColor: HAIRLINE,
-      scaleMargins: { top: 0.08, bottom: 0.24 },
+      scaleMargins: { top: 0.1, bottom: 0.24 },
     });
     chart.priceScale('right', 1).applyOptions({
       borderColor: HAIRLINE,
@@ -719,6 +737,9 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       if (length <= 0) return;
 
       followRef.current = range.to >= length - 10;
+      // The button tracks the DATA edge (Wickline's updateToLatest), not the
+      // window edge: followRef above stays true near an older window's end.
+      setFollowing(start + range.to >= current.bars - 1.5);
     };
 
     const handleCrosshair = (param: { point?: unknown; time?: unknown; logical?: number | null }) => {
@@ -823,6 +844,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     const start = 0;
     applyWindow(start, end, { visibleBars: Math.min(VISIBLE_BARS, end - start) });
     followRef.current = true;
+    setFollowing(true);
     const last = end - 1;
     lastAppliedRef.current =
       last >= 0
@@ -869,6 +891,9 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     }
 
     if (!previous || bar.time > previous.time) {
+      // First sight of a new bar: sample the exchange/local clock offset the
+      // countdown needs (bar times are exchange time, Date.now is local).
+      exchangeOffsetRef.current = bar.time - Date.now() / 1000;
       // A new minute opened: append it (window bookkeeping included) and
       // follow the live edge when the operator has not panned away. While
       // following, the price axis tracks the market again: a manual fit
@@ -957,7 +982,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
       tradeLinesRef.current = [
         bundle.candles.createPriceLine({
           price: entry,
-          color: GOLD,
+          color: ACCENT,
           title: `Entry ${formatPrice(entry)}`,
           ...dashed,
         }),
@@ -986,6 +1011,37 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
   useEffect(() => {
     updateTradeLines();
   }, [updateTradeLines, liveSeq, snapshotKey]);
+
+  // Bar-close countdown (Wickline's Countdown primitive, as a legend chip).
+  // Clock the offset off the feed heartbeat: lastTick is exchange-event time,
+  // so lastTick + age is exchange "now" when the server saw it — sampling on
+  // every heartbeat keeps the countdown honest within seconds of load,
+  // instead of waiting for the next bar boundary (up to 5 min on 5m).
+  useEffect(() => {
+    if (liveStatus?.lastTick != null && liveStatus.lastTickAgeMs != null) {
+      exchangeOffsetRef.current =
+        liveStatus.lastTick + liveStatus.lastTickAgeMs / 1000 - Date.now() / 1000;
+    }
+  }, [liveStatus]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const goToLatest = useCallback(() => {
+    followRef.current = true;
+    setFollowing(true);
+    resumeAutoScale();
+    followToEdge();
+  }, [followToEdge, resumeAutoScale]);
+
+  const remainingSec = barRemaining(
+    data.time[data.bars - 1] ?? 0,
+    TIMEFRAME_SECONDS[data.timeframe],
+    nowMs,
+    exchangeOffsetRef.current,
+  );
 
   const open = data.open[displayBar] ?? 0;
   const high = data.high[displayBar] ?? 0;
@@ -1031,9 +1087,11 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
     <div className="chart-shell relative h-full w-full overflow-hidden bg-canvas">
       <div ref={containerRef} className="absolute inset-0" aria-label="XAU/USD price and MACD chart" />
 
-      <div className="pointer-events-none absolute left-3 top-2 z-10 select-none">
+      <div className="chart-legend pointer-events-none absolute left-3 top-1.5 z-10 select-none">
         <div className="flex items-baseline gap-2">
-          <span className="text-label font-semibold tracking-[0.08em] text-ink">XAU/USD</span>
+          <span className="font-semibold text-ink" style={{ fontSize: 15 }}>
+            XAU/USD
+          </span>
           <span className="numeric text-micro text-muted">{data.timeframe}</span>
           <span className="numeric text-micro text-faint">{formatDate(displayTime)}</span>
           <span className="numeric text-micro text-muted">{formatTime(displayTime)} UTC</span>
@@ -1061,6 +1119,18 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
           <span>
             V <span className="text-ink">{volume.toFixed(4)}</span>
           </span>
+          {remainingSec !== null && (
+            <span
+              className={`font-medium ${
+                (data.close[activeBar] ?? 0) >= (data.open[activeBar] ?? 0)
+                  ? 'text-bull'
+                  : 'text-bear'
+              }`}
+              title="Time until the current bar closes"
+            >
+              {formatRemaining(remainingSec)}
+            </span>
+          )}
         </div>
         {focusedTrade && (
           <div className="numeric mt-1 flex items-baseline gap-3 text-micro text-muted">
@@ -1083,7 +1153,7 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
 
       <div
         ref={macdOverlayRef}
-        className="pointer-events-none absolute left-3 z-10 select-none"
+        className="chart-legend pointer-events-none absolute left-3 z-10 select-none"
         style={{ top: 0 }}
       >
         <div className="mt-2 flex items-baseline gap-3">
@@ -1108,6 +1178,28 @@ export function ChartWorkspace({ data, snapshotKey, liveSeq, focusToken, focusBa
           </span>
         </div>
       </div>
+
+      {!following && (
+        <button
+          type="button"
+          className="to-latest"
+          style={{ right: 76, bottom: 38 }}
+          onClick={goToLatest}
+          title="Go to latest candle"
+          aria-label="Go to latest candle"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path
+              d="M6 7l5 5-5 5M12 7l5 5-5 5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+      )}
     </div>
   );
 }

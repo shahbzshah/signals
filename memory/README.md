@@ -1,0 +1,26 @@
+# memory/
+
+External memory managed by `/mem` skill. Topic-split markdown files.
+Recall only the chapter you need → save context window.
+
+Committed in the project repo — do not gitignore (chapters survive Render
+restarts). Never write secrets, tokens, or keys into a chapter.
+
+## Quick Reference
+
+- Entry point: http://127.0.0.1:5173 (`npm run dev`)
+- Deploy: `npm run build` + `npm start` (Render, see render.yaml)
+- Repo: (this project's own git remote)
+
+## File Index
+
+| File | When to open |
+|---|---|
+| `01-wickline-chart.md` | Chart theme/port, countdown, to-latest, wickline-ref |
+
+## Usage
+
+- Restore context: `/mem catchup`
+- Keyword search: `/mem recall <keyword>`
+- New memo: `/mem save <topic>`
+- Visualize: `/mem visualize`

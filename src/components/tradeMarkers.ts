@@ -1,9 +1,9 @@
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts';
 import type { SignalTable } from '../data/protocol';
 
-// Same palette as the chart (tokens.css --color-bull / --color-bear).
-const BULL = '#1FA971';
-const BEAR = '#D94B57';
+// Wickline crimson palette, same as the chart (tokens.css --color-bull / --color-bear).
+const BULL = '#2EBD85';
+const BEAR = '#F6465D';
 
 /**
  * Exit dots for trades that closed on a bar in [start, end).
