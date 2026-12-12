@@ -8,4 +8,6 @@ test-results/
 .DS_Store
 __pycache__/
 gold-*.json
+btc-*.json
+ndx-*.json
 wickline-ref/

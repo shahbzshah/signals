@@ -20,6 +20,7 @@ restarts). Never write secrets, tokens, or keys into a chapter.
 | `02-multi-pair-feeds.md` | Pair switching, ?symbol= routing, BTCUSDT, ^NDX/Yahoo feed |
 | `03-strategy-targets.md` | 1R vs 2R targets, win rate vs expectancy, STRATEGY_BY_TIMEFRAME |
 | `04-market-structure-filter.md` | Internal structure filter on 5m, marketStructure.ts, ruddy license |
+| `05-cross-pair-and-costs.md` | BTC/NDX backtests, fixtures, fees vs gross expectancy |
 
 ## Usage
 
