@@ -14,6 +14,7 @@ import {
   type Timeframe,
 } from './engine/types';
 import {
+  inAndroidApp,
   notificationPermission,
   playSignalChime,
   requestNotificationPermission,
@@ -147,9 +148,17 @@ export default function App() {
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     notificationPermission(),
   );
-  const [notificationsEnabled, setNotificationsEnabled] = useState(() =>
-    readStoredBool(STORAGE_NOTIFICATIONS),
-  );
+  // In the Android app notifications are the point of the install, so they
+  // default ON until the user turns them off; on the web they stay opt-in.
+  const [notificationsEnabled, setNotificationsEnabled] = useState(() => {
+    try {
+      const stored = window.localStorage.getItem(STORAGE_NOTIFICATIONS);
+      if (stored !== null) return stored === '1';
+    } catch {
+      // Storage can be disabled; fall through to the platform default.
+    }
+    return inAndroidApp();
+  });
   const [chimeEnabled, setChimeEnabled] = useState(() => readStoredBool(STORAGE_CHIME));
 
   const [panelWidth, setPanelWidth] = useState(readStoredPanelWidth);

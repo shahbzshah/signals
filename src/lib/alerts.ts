@@ -52,16 +52,38 @@ export function unlockAudio() {
   if (context?.state === 'suspended') void context.resume();
 }
 
+/**
+ * The Android app injects a native bridge (window.AndroidNotify) because
+ * WebView has no Web Notification API. When the bridge is present it is
+ * the notification path, and permission is the app's job (it asks for
+ * POST_NOTIFICATIONS at launch), so the page treats it as granted.
+ */
+interface AndroidNotifyBridge {
+  signal(title: string, body: string): void;
+}
+
+function androidBridge(): AndroidNotifyBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { AndroidNotify?: AndroidNotifyBridge }).AndroidNotify;
+  return bridge && typeof bridge.signal === 'function' ? bridge : null;
+}
+
+export function inAndroidApp(): boolean {
+  return androidBridge() !== null;
+}
+
 export function notificationsSupported(): boolean {
-  return typeof window !== 'undefined' && 'Notification' in window;
+  return androidBridge() !== null || (typeof window !== 'undefined' && 'Notification' in window);
 }
 
 export function notificationPermission(): NotificationPermission | 'unsupported' {
+  if (androidBridge()) return 'granted';
   if (!notificationsSupported()) return 'unsupported';
   return Notification.permission;
 }
 
 export async function requestNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
+  if (androidBridge()) return 'granted';
   if (!notificationsSupported()) return 'unsupported';
   if (Notification.permission !== 'default') return Notification.permission;
   return Notification.requestPermission();
@@ -77,12 +99,25 @@ export interface SignalNotification {
 }
 
 export function showSignalNotification(signal: SignalNotification) {
+  const title = `${signal.action} · ${signal.symbol ?? 'XAU/USD'} ${signal.timeframe}`;
+  const body = `Provisional Point 1 · ${signal.price} · ${signal.time} UTC${
+    signal.trade ? ` · ${signal.trade}` : ''
+  }`;
+
+  const bridge = androidBridge();
+  if (bridge) {
+    try {
+      bridge.signal(title, body);
+    } catch {
+      // A dead bridge must never break the alert path.
+    }
+    return;
+  }
+
   if (!notificationsSupported() || Notification.permission !== 'granted') return;
   try {
-    const notification = new Notification(`${signal.action} · ${signal.symbol ?? 'XAU/USD'} ${signal.timeframe}`, {
-      body: `Provisional Point 1 · ${signal.price} · ${signal.time} UTC${
-        signal.trade ? ` · ${signal.trade}` : ''
-      }`,
+    const notification = new Notification(title, {
+      body,
       tag: `xau-pp1-${signal.action}-${signal.time}`,
       silent: true,
     });
