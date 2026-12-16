@@ -117,8 +117,22 @@ export interface AnalysisSnapshot {
 export type AnalysisPhase = 'fetch' | 'resample' | 'analyze' | 'snapshot';
 
 export type WorkerRequest =
-  | { type: 'load'; requestId: number; timeframe: Timeframe; options: EngineOptions; pair?: PairId }
-  | { type: 'analyze'; requestId: number; timeframe: Timeframe; options: EngineOptions }
+  | {
+      type: 'load';
+      requestId: number;
+      timeframe: Timeframe;
+      options: EngineOptions;
+      pair?: PairId;
+      /** Epoch seconds: signals before this are cleared from feed/stats. */
+      statsSince?: number;
+    }
+  | {
+      type: 'analyze';
+      requestId: number;
+      timeframe: Timeframe;
+      options: EngineOptions;
+      statsSince?: number;
+    }
   | { type: 'liveBar'; requestId: number; bar: Candle };
 
 export type WorkerResponse =

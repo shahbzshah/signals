@@ -27,6 +27,7 @@ const STORAGE_NOTIFICATIONS = 'xau.notifications';
 const STORAGE_CHIME = 'xau.chime';
 const STORAGE_PANEL_WIDTH = 'xau.panelWidth';
 const STORAGE_PAIR = 'xau.pair';
+const STORAGE_STATS_SINCE = 'xau.statsSince';
 const PANEL_WIDTH_DEFAULT = 348;
 const PANEL_WIDTH_MIN = 220;
 const PANEL_WIDTH_MAX = 720;
@@ -160,6 +161,25 @@ export default function App() {
     return inAndroidApp();
   });
   const [chimeEnabled, setChimeEnabled] = useState(() => readStoredBool(STORAGE_CHIME));
+  // The win/loss record starts at statsSince (epoch seconds); anything
+  // before it is cleared from the feed, markers and stats. First run of
+  // this version stamps "now", so the old record is wiped on open; the
+  // feed's Reset button re-stamps it for the next fresh start.
+  const [statsSince, setStatsSince] = useState<number>(() => {
+    try {
+      const stored = Number(window.localStorage.getItem(STORAGE_STATS_SINCE));
+      if (Number.isFinite(stored) && stored > 0) return stored;
+    } catch {
+      // Storage can be disabled; the record then resets every load.
+    }
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      window.localStorage.setItem(STORAGE_STATS_SINCE, String(now));
+    } catch {
+      // See above.
+    }
+    return now;
+  });
 
   const [panelWidth, setPanelWidth] = useState(readStoredPanelWidth);
   const [panelDragging, setPanelDragging] = useState(false);
@@ -170,6 +190,7 @@ export default function App() {
   const timeframeRef = useRef(timeframe);
   const pairRef = useRef(pair);
   const optionsRef = useRef(options);
+  const statsSinceRef = useRef(statsSince);
   const alertedRef = useRef({ key: '', closedCount: 0 });
   const pendingBarRef = useRef<Candle | null>(null);
   const flushTimerRef = useRef<number | null>(null);
@@ -182,6 +203,7 @@ export default function App() {
   timeframeRef.current = timeframe;
   pairRef.current = pair;
   optionsRef.current = options;
+  statsSinceRef.current = statsSince;
 
   // Draggable chart/panel divider: the panel width is clamped so the chart
   // always keeps at least 200px, and the choice persists across reloads.
@@ -290,7 +312,7 @@ export default function App() {
       const requestId = ++loadSeqRef.current;
       client
         .loadLive(
-          { timeframe: timeframeRef.current, options: optionsRef.current, pair: pairRef.current },
+          { timeframe: timeframeRef.current, options: optionsRef.current, pair: pairRef.current, statsSince: statsSinceRef.current },
           (nextPhase) => {
             if (requestId === loadSeqRef.current && !cancelled) setPhase(nextPhase);
           },
@@ -335,7 +357,7 @@ export default function App() {
 
     client
       .analyze(
-        { timeframe, options, pair: pairRef.current },
+        { timeframe, options, pair: pairRef.current, statsSince },
         (nextPhase) => {
           if (requestId === analyzeSeqRef.current) setPhase(nextPhase);
         },
@@ -352,7 +374,7 @@ export default function App() {
         setLoading(false);
         setPhase(null);
       });
-  }, [timeframe, options, liveReady, analysisAttempt]);
+  }, [timeframe, options, liveReady, analysisAttempt, statsSince]);
 
   // Push one live bar into the worker. Forming-bar ticks are throttled to
   // one flush per interval; a closed candle goes through immediately.
@@ -527,7 +549,10 @@ export default function App() {
   // resets the watermark without firing for history.
   useEffect(() => {
     if (!snapshot) return;
-    const key = viewKey(snapshot.timeframe, snapshot.options);
+    // statsSince is part of the key: after a reset the signal table
+    // restarts from zero, and the watermark must restart with it or
+    // the first new signals would never alert.
+    const key = `${viewKey(snapshot.timeframe, snapshot.options)}/${statsSince}`;
     const closedCount = upperBoundSignalBar(snapshot.signals, snapshot.bars - 2);
     const previous = alertedRef.current;
     if (previous.key !== key) {
@@ -540,10 +565,23 @@ export default function App() {
       }
       alertedRef.current = { key, closedCount };
     }
-  }, [snapshot, fireSignalAlert]);
+  }, [snapshot, fireSignalAlert, statsSince]);
 
   const handleTimeframeChange = useCallback((next: Timeframe) => {
     setTimeframe(next);
+  }, []);
+
+  // Fresh start: clear the win/loss record from this moment. The
+  // analyze effect (keyed on statsSince) re-runs the worker, which
+  // drops every earlier signal from the feed, markers and stats.
+  const handleResetStats = useCallback(() => {
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      window.localStorage.setItem(STORAGE_STATS_SINCE, String(now));
+    } catch {
+      // Storage can be disabled; the reset then lasts this session.
+    }
+    setStatsSince(now);
   }, []);
 
   // Pair switch: drop the old pair's series/stream everywhere, then the
@@ -700,6 +738,8 @@ export default function App() {
               timeframe={snapshot.timeframe}
               plan={snapshot.plan}
               asOfBar={activeBar}
+              statsSince={statsSince}
+              onResetStats={handleResetStats}
               onSelectSignal={handleSelectSignal}
             />
           ) : (

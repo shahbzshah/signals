@@ -23,6 +23,8 @@ const FIELD_COUNT = 6;
 interface View {
   timeframe: keyof typeof TIMEFRAME_SECONDS;
   options: EngineOptions;
+  /** Epoch seconds: signals before this are cleared from feed/stats. */
+  statsSince?: number;
 }
 
 let liveCandles: Candle[] | null = null;
@@ -147,12 +149,12 @@ function analyzeCurrent(
   return buildSnapshot(view.timeframe, series, analysis, {
     fetch: compute.fetch,
     resample: resampleMs,
-  }, liveCandles.length);
+  }, liveCandles.length, view.statsSince ?? 0);
 }
 
 async function handleLoad(request: Extract<WorkerRequest, { type: 'load' }>) {
-  const { requestId, timeframe, options } = request;
-  currentView = { timeframe, options };
+  const { requestId, timeframe, options, statsSince } = request;
+  currentView = { timeframe, options, statsSince };
 
   progress(requestId, 'fetch');
   const startedAt = performance.now();
@@ -174,8 +176,8 @@ async function handleLoad(request: Extract<WorkerRequest, { type: 'load' }>) {
 }
 
 function handleAnalyze(request: Extract<WorkerRequest, { type: 'analyze' }>) {
-  const { requestId, timeframe, options } = request;
-  currentView = { timeframe, options };
+  const { requestId, timeframe, options, statsSince } = request;
+  currentView = { timeframe, options, statsSince };
   const snapshot = analyzeCurrent(currentView, requestId, { fetch: 0 });
   post({ type: 'analysis', requestId, snapshot }, transferables(snapshot));
 }

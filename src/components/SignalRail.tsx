@@ -28,6 +28,9 @@ interface SignalFeedProps {
   plan: StrategyPlan;
   /** The live edge: trades resolve as soon as price touches TP/SL. */
   asOfBar: number;
+  /** Epoch seconds the win/loss record starts from (fresh-start reset). */
+  statsSince: number;
+  onResetStats: () => void;
   onSelectSignal: (barIndex: number) => void;
 }
 
@@ -73,10 +76,10 @@ const SOURCE_LABEL: Record<StrategyPlan['source'], { short: string; title: strin
 };
 
 /** One-line sample size note under the stats; flags thin samples explicitly. */
-function sampleNote(stats: TradeStats): string {
+function sampleNote(stats: TradeStats, statsSince: number): string {
   const base = `Sample of ${formatInteger(stats.resolved)} resolved trade${
     stats.resolved === 1 ? '' : 's'
-  } in the current ~5,000-bar window`;
+  } since the record was cleared ${formatStamp(statsSince)}`;
   return stats.sufficientSample ? base : `${base} — below the ${MIN_RESOLVED_SAMPLE}-trade minimum; treat as indicative`;
 }
 
@@ -86,6 +89,8 @@ function SignalFeedImpl({
   timeframe,
   plan,
   asOfBar,
+  statsSince,
+  onResetStats,
   onSelectSignal,
 }: SignalFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -166,6 +171,15 @@ function SignalFeedImpl({
           </span>
         </div>
         <span className="flex items-baseline gap-2">
+          <button
+            type="button"
+            onClick={onResetStats}
+            aria-label="Clear the win/loss record and start fresh"
+            title={`Record cleared ${formatStamp(statsSince)}. Tap to clear it again and start fresh from now.`}
+            className="numeric text-micro text-faint transition-colors hover:text-ink"
+          >
+            Reset
+          </button>
           {count > 0 && (
             <button
               type="button"
@@ -181,12 +195,20 @@ function SignalFeedImpl({
         </span>
       </div>
 
+      {count === 0 && (
+        <div className="px-3 pt-1">
+          <span className="text-micro text-faint">
+            Fresh record since {formatStamp(statsSince)} — new signals will appear here.
+          </span>
+        </div>
+      )}
+
       {count > 0 && (
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 pt-1">
           <span className="numeric text-micro text-bull">W {formatInteger(wins)}</span>
           <span className="numeric text-micro text-bear">L {formatInteger(losses)}</span>
           <span className="numeric text-micro text-faint">Open {formatInteger(openCount)}</span>
-          <span className="ml-auto flex items-baseline gap-2 text-micro" title={sampleNote(stats)}>
+          <span className="ml-auto flex items-baseline gap-2 text-micro" title={sampleNote(stats, statsSince)}>
             <span
               className={`numeric ${dim}`}
               title={`Win rate = wins over resolved trades (${wins}/${stats.resolved}). With a ${plan.targetR}R / −1R payoff the breakeven is ${breakeven}%.`}

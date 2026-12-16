@@ -122,13 +122,27 @@ export function buildSnapshot(
   analysis: AnalysisResult,
   compute: { fetch: number; resample: number },
   sourceBars: number,
+  /**
+   * Epoch seconds. Signals before this are cleared from the feed, the
+   * chart markers and the win/loss record — the "start fresh" reset.
+   * The engine still analyzes the full series; only the record is cut.
+   */
+  statsSince = 0,
 ): AnalysisSnapshot {
   const startedAt = performance.now();
   const plan = analysis.plan ?? STRATEGY_BY_TIMEFRAME[timeframe];
   const confirmed = confirmSignals(analysis, series);
-  const signals = buildSignalTable(confirmed.signals, confirmed.trades);
+  const keptSignals: ProvisionalSignal[] = [];
+  const keptTrades: (TradePlan | undefined)[] = [];
+  for (let index = 0; index < confirmed.signals.length; index += 1) {
+    const signal = confirmed.signals[index];
+    if (!signal || signal.time < statsSince) continue;
+    keptSignals.push(signal);
+    keptTrades.push(confirmed.trades[index]);
+  }
+  const signals = buildSignalTable(keptSignals, keptTrades);
   const stats = computeTradeStats(
-    confirmed.trades.filter((trade): trade is TradePlan => trade !== undefined),
+    keptTrades.filter((trade): trade is TradePlan => trade !== undefined),
     plan.targetR,
   );
 

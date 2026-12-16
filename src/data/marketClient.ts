@@ -13,6 +13,8 @@ export interface ViewParams {
   timeframe: Timeframe;
   options: EngineOptions;
   pair: PairId;
+  /** Epoch seconds: signals before this are cleared from feed/stats. */
+  statsSince?: number;
 }
 
 export function feedSymbol(pair: PairId): string {
@@ -86,7 +88,7 @@ export class MarketWorkerClient {
   /** Fetch the live snapshot from the server and analyze it for this view. */
   loadLive(params: ViewParams, onProgress?: (phase: AnalysisPhase) => void): Promise<AnalysisSnapshot> {
     return this.request(
-      { type: 'load', requestId: this.nextRequestId++, timeframe: params.timeframe, options: params.options, pair: params.pair },
+      { type: 'load', requestId: this.nextRequestId++, timeframe: params.timeframe, options: params.options, pair: params.pair, statsSince: params.statsSince },
       onProgress,
     );
   }
@@ -94,7 +96,7 @@ export class MarketWorkerClient {
   /** Re-run the engine over the already-loaded live series. */
   analyze(params: ViewParams, onProgress?: (phase: AnalysisPhase) => void): Promise<AnalysisSnapshot> {
     return this.request(
-      { type: 'analyze', requestId: this.nextRequestId++, timeframe: params.timeframe, options: params.options },
+      { type: 'analyze', requestId: this.nextRequestId++, timeframe: params.timeframe, options: params.options, statsSince: params.statsSince },
       onProgress,
     );
   }
